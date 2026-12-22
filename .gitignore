@@ -1,0 +1,12 @@
+# Build artifacts
+/target
+/src-tauri/target
+/dist
+/node_modules
+
+# Logs & OS
+*.log
+.DS_Store
+*.swp
+.env
+.env.local

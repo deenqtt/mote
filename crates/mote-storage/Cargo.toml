@@ -1,0 +1,19 @@
+[package]
+name = "mote-storage"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+mote-core = { path = "../mote-core" }
+rusqlite = { version = "0.32", features = ["bundled"] }
+zstd = "0.13"
+directories = "5"
+keyring = { version = "3", features = ["sync-secret-service", "crypto-rust", "apple-native", "windows-native"] }
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+chrono.workspace = true
+uuid.workspace = true
+zeroize.workspace = true
+tracing.workspace = true

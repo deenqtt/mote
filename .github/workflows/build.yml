@@ -1,0 +1,69 @@
+name: Build & Test Mote
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  build-ubuntu:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Tauri v2 Linux system dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            libwebkit2gtk-4.1-dev \
+            libsoup-3.0-dev \
+            libjavascriptcoregtk-4.1-dev \
+            librsvg2-dev \
+            patchelf \
+            libssl-dev \
+            libayatana-appindicator3-dev \
+            libxdo-dev \
+            build-essential \
+            pkg-config \
+            file
+
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Rust build artifacts
+        uses: Swatinem/rust-cache@v2
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+
+      - name: Run Rust workspace unit tests (mote-core & mote-storage)
+        run: cargo test --workspace --exclude mote-tauri
+
+      - name: Install frontend dependencies, test & build
+        run: |
+          npm ci
+          npm run test
+          npm run build
+
+      - name: Check Tauri shell crate
+        run: cargo check --manifest-path src-tauri/Cargo.toml
+
+      - name: Build Tauri .deb bundle
+        run: npx @tauri-apps/cli build --bundles deb
+
+      - name: Upload .deb artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: mote-ubuntu-24.04-deb
+          path: |
+            target/release/bundle/deb/*.deb
+            src-tauri/target/release/bundle/deb/*.deb
+          if-no-files-found: error
