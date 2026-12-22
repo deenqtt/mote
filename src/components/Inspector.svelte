@@ -53,6 +53,10 @@
     parts.push(formatRelativeTime(latest.tsMs, nowMs));
     if (latest.v5) {
       parts.push('MQTT v5');
+      if (latest.v5.contentType) parts.push(`type=${latest.v5.contentType}`);
+      if (latest.v5.messageExpiryInterval != null) parts.push(`exp=${latest.v5.messageExpiryInterval}s`);
+      if (latest.v5.responseTopic) parts.push(`reply=${latest.v5.responseTopic}`);
+      if (latest.v5.correlationDataHex) parts.push(`corr=${latest.v5.correlationDataHex}`);
       for (const [k, v] of latest.v5.userProperties) {
         parts.push(`${k}=${v}`);
       }

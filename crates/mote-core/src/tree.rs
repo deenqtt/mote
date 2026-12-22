@@ -266,6 +266,7 @@ impl TopicTree {
 
             // 1. Per-parent sibling fanout guard
             if self.nodes[current_id].children.len() >= self.max_siblings {
+                self.capped = true;
                 return self.get_or_create_overflow(current_id, seq);
             }
 

@@ -208,8 +208,18 @@ impl HistoryDb {
 
         tx.commit()?;
 
-        self.conn.execute_batch("PRAGMA incremental_vacuum(200);")?;
-        let _ = self.conn.execute_batch("PRAGMA wal_checkpoint(PASSIVE);");
+        // Drain EVERY row from `PRAGMA incremental_vacuum;` (SQLite frees 1 page
+        // per stepped row) then truncate the WAL file so disk space actually shrinks.
+        {
+            let mut stmt = self.conn.prepare("PRAGMA incremental_vacuum;")?;
+            let mut rows = stmt.query([])?;
+            while rows.next()?.is_some() {}
+        }
+        {
+            let mut stmt = self.conn.prepare("PRAGMA wal_checkpoint(TRUNCATE);")?;
+            let mut rows = stmt.query([])?;
+            while rows.next()?.is_some() {}
+        }
 
         Ok(stats)
     }
@@ -529,6 +539,47 @@ mod tests {
         let remaining = db.query_recent("b1", 10).unwrap();
         let ids: Vec<u64> = remaining.into_iter().map(|r| r.id).collect();
         assert_eq!(ids, vec![15, 14, 13, 12]);
+    }
+
+    #[test]
+    fn prune_and_vacuum_reclaims_wal_disk_bytes() {
+        let dir = std::env::temp_dir().join(format!("mote-reclaim-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let db_path = dir.join("reclaim.sqlite");
+        let wal_path = dir.join("reclaim.sqlite-wal");
+        let mut db = HistoryDb::open(&db_path).unwrap();
+
+        let now = Utc::now().timestamp_millis();
+        // Use varied pseudo-random payload bytes so zstd still writes substantial disk pages
+        let records: Vec<MessageRecord> = (1..=2000u64)
+            .map(|i| {
+                let noise: String = (0..600)
+                    .map(|j| {
+                        let c = ((i.wrapping_mul(31) ^ (j as u64).wrapping_mul(17)) % 62) as u8;
+                        (b'0' + (c % 10)) as char
+                    })
+                    .collect();
+                make_record(i, "b1", "rack/tele", now - (2000 - i) as i64, noise)
+            })
+            .collect();
+        db.insert_batch(&records).unwrap();
+
+        let total_size = || {
+            let main = std::fs::metadata(&db_path).map(|m| m.len()).unwrap_or(0);
+            let wal = std::fs::metadata(&wal_path).map(|m| m.len()).unwrap_or(0);
+            main + wal
+        };
+        let before = total_size();
+        assert!(before > 500_000, "expected >500 KB before prune, got {before}");
+
+        db.prune_and_vacuum(50, 7).unwrap();
+        let after = total_size();
+        drop(db);
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(
+            after < before / 3,
+            "expected >66% disk reclamation after prune_and_vacuum: before={before}, after={after}"
+        );
     }
 
     #[test]

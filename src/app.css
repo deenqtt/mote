@@ -1,4 +1,5 @@
 :root {
+  color-scheme: dark;
   --font-sans: 'Ubuntu Sans', Ubuntu, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
   --font-mono: 'Ubuntu Sans Mono', 'Ubuntu Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
 
@@ -41,6 +42,7 @@
 }
 
 [data-theme='light'] {
+  color-scheme: light;
   --bg-sidebar: #f7f7f8;
   --bg-surface: #ffffff;
   --bg-hover: #efeff1;
@@ -1050,16 +1052,26 @@ body,
 }
 
 .compact-select {
+  appearance: none;
+  -webkit-appearance: none;
   height: 28px;
-  padding: 0 7px;
+  padding: 0 22px 0 8px;
   border-radius: 6px;
   border: 1px solid var(--border);
-  background: var(--bg-surface);
+  background-color: var(--bg-surface);
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='none' stroke='%238a8a93' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
+  background-repeat: no-repeat;
+  background-position: right 6px center;
   color: var(--text-secondary);
   font-family: var(--font-mono);
   font-size: 11.5px;
   outline: none;
   cursor: pointer;
+}
+.compact-select option,
+.field select option {
+  background-color: var(--bg-popover);
+  color: var(--text-primary);
 }
 .compact-select:hover {
   border-color: var(--border-strong);
@@ -1247,6 +1259,14 @@ body,
 .field textarea.mono {
   font-family: var(--font-mono);
   font-size: 12px;
+}
+.field select {
+  appearance: none;
+  -webkit-appearance: none;
+  padding-right: 26px;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='none' stroke='%238a8a93' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
+  background-repeat: no-repeat;
+  background-position: right 8px center;
 }
 .field input:focus,
 .field select:focus,

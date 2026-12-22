@@ -436,17 +436,44 @@
     if (cmdOpen) return;
 
     if (e.key === 'Escape') {
-      brokerModalOpen = false;
-      subModalOpen = false;
-      importModalOpen = false;
-      prodConfirm = null;
+      if (brokerModalOpen || subModalOpen || importModalOpen || prodConfirm) {
+        brokerModalOpen = false;
+        subModalOpen = false;
+        importModalOpen = false;
+        prodConfirm = null;
+      } else if (filterQuery.trim().length > 0) {
+        filterQuery = '';
+      }
+      return;
+    }
+
+    if (mod && e.shiftKey && e.code === 'Space') {
+      e.preventDefault();
+      void handleTogglePause();
       return;
     }
 
     if (mod && e.shiftKey && key === 'p') {
       e.preventDefault();
-      void persistSettings({ privacyMode: !settings.privacyMode });
-      showToast(settings.privacyMode ? 'Privacy Mode enabled' : 'Privacy Mode disabled');
+      const next = !settings.privacyMode;
+      void persistSettings({ privacyMode: next });
+      showToast(next ? 'Privacy Mode enabled' : 'Privacy Mode disabled');
+      return;
+    }
+
+    if (mod && e.shiftKey && key === 'l') {
+      e.preventDefault();
+      const nextTheme = theme === 'dark' ? 'light' : 'dark';
+      void persistSettings({ theme: nextTheme });
+      showToast(`Switched to ${nextTheme} theme`);
+      return;
+    }
+
+    if (mod && !e.shiftKey && key === 'l') {
+      e.preventDefault();
+      clearedStreamBeforeTs = Date.now();
+      filterQuery = '';
+      showToast('Cleared stream view');
       return;
     }
 
