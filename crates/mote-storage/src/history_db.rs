@@ -44,10 +44,21 @@ impl HistoryDb {
         let path = path.as_ref();
         if let Some(parent) = path.parent() {
             if !parent.as_os_str().is_empty() {
+                let existed = parent.exists();
                 fs::create_dir_all(parent)?;
+                #[cfg(unix)]
+                if !existed {
+                    use std::os::unix::fs::PermissionsExt;
+                    let _ = fs::set_permissions(parent, fs::Permissions::from_mode(0o700));
+                }
             }
         }
         let conn = Connection::open(path)?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = fs::set_permissions(path, fs::Permissions::from_mode(0o600));
+        }
         init_database(&conn)?;
         Ok(Self {
             conn,

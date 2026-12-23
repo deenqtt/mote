@@ -2,12 +2,12 @@
 
 # Mote
 
-**Ultra-lightweight native MQTT workbench for live IoT systems on Linux**
+**Ultra-lightweight native MQTT workbench for live IoT systems (Linux · Windows · macOS)**
 
 [![Rust + Tauri v2](https://img.shields.io/badge/Rust%20%2B%20Tauri-v2-CE422B?style=flat-square&logo=rust&logoColor=white)](https://v2.tauri.app/)
 [![Svelte 5](https://img.shields.io/badge/UI-Svelte%205-FF3E00?style=flat-square&logo=svelte&logoColor=white)](https://svelte.dev/)
 [![MQTT v3.1.1 & v5.0](https://img.shields.io/badge/MQTT-v3.1.1%20%26%20v5.0-660066?style=flat-square&logo=eclipsemosquitto&logoColor=white)](https://mqtt.org/)
-[![Ubuntu / Linux](https://img.shields.io/badge/Platform-Ubuntu%20%2F%20Linux-E95420?style=flat-square&logo=ubuntu&logoColor=white)](https://ubuntu.com/)
+[![Linux · Windows · macOS](https://img.shields.io/badge/Platform-Linux%20%7C%20Windows%20%7C%20macOS-0EA5E9?style=flat-square)](https://github.com/deenqtt/mote/releases)
 [![License: MIT](https://img.shields.io/badge/License-MIT-334155?style=flat-square)](LICENSE)
 
 *Built to replace bloated Electron MQTT clients with a calm, keyboard-first, memory-bounded Rust desktop client — `3.63 MiB` `.deb`, `166 ms` cold startup, `2.25×–2.56×` lower multi-process RAM than MQTTX, and `0 B` default disk bloat.*
@@ -34,11 +34,38 @@ All numbers below were **measured empirically** on Ubuntu 24.04 LTS (`x86_64`) u
 | **Security Posture** | `nodeIntegration: true` + `vm2` + SUID `chrome-sandbox` | **Stripped PIE + Full RELRO + NX**, zero Node/`vm2`/SUID, GNOME Keyring, Tauri v2 ACL | Hardened native boundary |
 
 ### Honest Limitations (No Overclaims)
-- **RAM floor on Linux:** Because Tauri v2 uses system `WebKitGTK 4.1`, full multi-process idle RAM on Ubuntu 24.04 is **`~204 MiB` PSS** (mostly `WebKitWebProcess` at `117 MiB`), NOT `< 50 MiB`. It is still less than half of MQTTX's `457–522 MiB` PSS.
+- **RAM floor on Linux:** Because Tauri v2 uses system `WebKitGTK 4.1`, full multi-process idle RAM on Ubuntu 24.04 is **`~204 MiB` PSS** (mostly `WebKitWebProcess` at `117 MiB`), NOT `< 50 MiB`. It is still less than half of MQTTX's `457–522 MiB` PSS. (Windows WebView2 and macOS WKWebView have not yet been benchmarked against MQTTX; empirical benchmark data is Ubuntu 24.04 only.)
 - **MQTT v5.0 & LWT:** Inbound v5 properties (`Content-Type`, `Response-Topic`, `Message-Expiry`, `Correlation-Data`, `User-Properties`) and `no_local` are verified against Mosquitto 2.0.18; outbound v5 publish properties and a dedicated LWT UI editor are still on the roadmap.
-- **Platform CI:** Official CI packaging & clean-install benchmarks currently cover Ubuntu 24.04 (`amd64`). Windows and macOS are not yet CI-verified.
+- **Unsigned Windows & macOS installers:** CI builds & tests Linux (`.deb`, `.AppImage`), Windows (`.msi`, `-setup.exe`), and macOS Universal (`.dmg`) with `SHA256SUMS.txt` and GitHub SLSA Build Provenance Attestations, but releases are not yet signed with a paid Apple Developer ID or Windows EV certificate (see [`SECURITY.md`](SECURITY.md)).
 
-Reproducible benchmark scripts, Mosquitto config, and raw CSV data live in [`benchmarks/`](benchmarks/README.md). See also [`docs/audit-baseline.md`](docs/audit-baseline.md), [`docs/threat-model.md`](docs/threat-model.md), and [`CHANGELOG.md`](CHANGELOG.md).
+Reproducible benchmark scripts, Mosquitto config, and raw CSV data live in [`benchmarks/`](benchmarks/README.md). See also [`SECURITY.md`](SECURITY.md), [`docs/audit-baseline.md`](docs/audit-baseline.md), [`docs/threat-model.md`](docs/threat-model.md), and [`CHANGELOG.md`](CHANGELOG.md).
+
+---
+
+## Download & Verify
+
+Download pre-built installers from [GitHub Releases](https://github.com/deenqtt/mote/releases):
+
+| Platform | Package | Install |
+| --- | --- | --- |
+| **Ubuntu 24.04+ / Debian (`amd64`)** | `Mote_*_amd64.deb` | `sudo apt install ./Mote_*_amd64.deb` |
+| **Linux (other distros, `amd64`)** | `Mote_*_amd64.AppImage` | `chmod +x Mote_*_amd64.AppImage && ./Mote_*_amd64.AppImage` |
+| **Windows (`x64`)** | `Mote_*_x64-setup.exe` or `.msi` | Run installer *(unsigned — see verification below)* |
+| **macOS (Apple Silicon & Intel)** | `Mote_*_universal.dmg` | Drag `Mote.app` to Applications *(unsigned — right-click → Open)* |
+
+### Cryptographic Verification (Recommended)
+
+Every official release includes `SHA256SUMS.txt` and a [GitHub Build Provenance Attestation](https://docs.github.com/en/actions/security-for-github-actions/using-artifact-attestations):
+
+```bash
+# 1. Verify SHA-256 checksum
+sha256sum -c SHA256SUMS.txt --ignore-missing
+
+# 2. Verify SLSA build provenance (proves artifact was built directly by CI from this repo)
+gh attestation verify ./Mote_* --repo deenqtt/mote
+```
+
+See [`SECURITY.md`](SECURITY.md) for OS keyring details, SmartScreen/Gatekeeper notes, and vulnerability reporting.
 
 ---
 
