@@ -159,12 +159,12 @@ jobs:
           mkdir -p release-assets
           for search_dir in target src-tauri/target; do
             if [ -d "$search_dir" ]; then
-              find "$search_dir" -type f \( \
-                -name '*.deb' -o \
-                -name '*.AppImage' -o \
-                -name '*.msi' -o \
-                -name '*-setup.exe' -o \
-                -name '*.dmg' \
+              find "$search_dir" -type f -path '*/bundle/*' \( \
+                -name 'Mote_*.deb' -o \
+                -name 'Mote_*.AppImage' -o \
+                -name 'Mote_*.msi' -o \
+                -name 'Mote_*-setup.exe' -o \
+                -name 'Mote_*.dmg' \
               \) -print0 | while IFS= read -r -d '' f; do
                 cp "$f" release-assets/
               done
@@ -225,8 +225,15 @@ jobs:
       - name: Assemble unified SHA256SUMS.txt
         run: |
           set -euo pipefail
-          cd dist-release
-          rm -f SHA256SUMS-*.txt
+          mkdir -p dist-flat
+          find dist-release -type f \( \
+            -name 'Mote_*.deb' -o \
+            -name 'Mote_*.AppImage' -o \
+            -name 'Mote_*.msi' -o \
+            -name 'Mote_*-setup.exe' -o \
+            -name 'Mote_*.dmg' \
+          \) -exec cp {} dist-flat/ \;
+          cd dist-flat
           sha256sum * | sort -k2 > SHA256SUMS.txt
           ls -lh
           cat SHA256SUMS.txt
@@ -238,9 +245,9 @@ jobs:
         run: |
           set -euo pipefail
           if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release upload "$TAG" dist-release/* --clobber
+            gh release upload "$TAG" dist-flat/* --clobber
           else
-            gh release create "$TAG" dist-release/* \
+            gh release create "$TAG" dist-flat/* \
               --title "Mote $TAG" \
               --generate-notes
           fi
