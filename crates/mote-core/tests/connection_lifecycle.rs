@@ -346,8 +346,12 @@ impl MockSelfSignedTlsServer {
             tls::pki_types::PrivatePkcs8KeyDer::from(decode_pem_block(SELF_SIGNED_KEY_PEM)),
         );
 
+        #[allow(deprecated)]
+        let provider = Arc::new(tls::crypto::ring::default_provider());
         let server_cfg = Arc::new(
-            tls::ServerConfig::builder()
+            tls::ServerConfig::builder_with_provider(provider)
+                .with_safe_default_protocol_versions()
+                .expect("valid TLS versions")
                 .with_no_client_auth()
                 .with_single_cert(vec![cert_der], key_der)
                 .expect("valid self-signed server cert"),

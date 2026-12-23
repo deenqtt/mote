@@ -443,7 +443,7 @@ pub fn build_tls_config(config: &BrokerConfig) -> Result<TlsConfiguration> {
     {
         let expected_sha256 = parse_sha256_fingerprint(pin)?;
         let verifier = Arc::new(PinnedSha256CertVerifier::new(expected_sha256));
-        let builder = ClientConfig::builder()
+        let builder = tls_client_builder()?
             .dangerous()
             .with_custom_certificate_verifier(verifier);
         match client_auth {
@@ -454,7 +454,7 @@ pub fn build_tls_config(config: &BrokerConfig) -> Result<TlsConfiguration> {
         }
     } else if config.allow_insecure_tls {
         let verifier = Arc::new(InsecureSkipCertVerifier::new());
-        let builder = ClientConfig::builder()
+        let builder = tls_client_builder()?
             .dangerous()
             .with_custom_certificate_verifier(verifier);
         match client_auth {
@@ -464,7 +464,7 @@ pub fn build_tls_config(config: &BrokerConfig) -> Result<TlsConfiguration> {
             None => builder.with_no_client_auth(),
         }
     } else {
-        let builder = ClientConfig::builder().with_root_certificates(roots);
+        let builder = tls_client_builder()?.with_root_certificates(roots);
         match client_auth {
             Some((certs, key)) => builder
                 .with_client_auth_cert(certs, key)
@@ -510,6 +510,18 @@ pub fn cert_sha256_hex(cert_der: &[u8]) -> String {
     s
 }
 
+#[allow(deprecated)]
+fn tls_crypto_provider() -> Arc<rustls::crypto::CryptoProvider> {
+    Arc::new(rustls::crypto::ring::default_provider())
+}
+
+fn tls_client_builder(
+) -> Result<rustls::ConfigBuilder<ClientConfig, rustls::WantsVerifier>> {
+    ClientConfig::builder_with_provider(tls_crypto_provider())
+        .with_safe_default_protocol_versions()
+        .map_err(|e| MoteError::TlsConfig(format!("failed to initialize TLS versions: {e}")))
+}
+
 #[derive(Debug)]
 struct PinnedSha256CertVerifier {
     expected: [u8; 32],
@@ -520,7 +532,7 @@ impl PinnedSha256CertVerifier {
     fn new(expected: [u8; 32]) -> Self {
         Self {
             expected,
-            supported: rustls::crypto::ring::default_provider().signature_verification_algorithms,
+            supported: tls_crypto_provider().signature_verification_algorithms,
         }
     }
 }
@@ -573,7 +585,7 @@ struct InsecureSkipCertVerifier {
 impl InsecureSkipCertVerifier {
     fn new() -> Self {
         Self {
-            supported: rustls::crypto::ring::default_provider().signature_verification_algorithms,
+            supported: tls_crypto_provider().signature_verification_algorithms,
         }
     }
 }

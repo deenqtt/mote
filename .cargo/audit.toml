@@ -1,0 +1,16 @@
+# Cargo Audit policy for Mote.
+# Every ignored advisory MUST be verified unreachable and documented with an upstream tracking note.
+# Remove these entries as soon as `rumqttc` drops its unused `rustls-webpki 0.102` dependency.
+
+[advisories]
+ignore = [
+    # All 5 advisories below apply ONLY to `rustls-webpki 0.102.8`, which is pulled solely
+    # by `rumqttc 0.25.1` for a single unused `Error::WebPki(webpki::Error)` variant
+    # (`rumqttc/src/tls.rs:42`). All actual TLS handshakes and X.509/CRL verification in
+    # Mote execute through `rustls >= 0.23.49` + `rustls-webpki >= 0.103.17` (patched).
+    "RUSTSEC-2026-0049",
+    "RUSTSEC-2026-0098",
+    "RUSTSEC-2026-0099",
+    "RUSTSEC-2026-0104",
+    "RUSTSEC-2026-0382",
+]
