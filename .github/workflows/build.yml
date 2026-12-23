@@ -188,7 +188,7 @@ jobs:
 
       - name: Attest build provenance (SLSA / GitHub Attestations)
         if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
-        uses: actions/attest-build-provenance@v2
+        uses: actions/attest-build-provenance@v4
         with:
           subject-path: release-assets/*
 
