@@ -10,7 +10,7 @@
 [![Linux · Windows · macOS](https://img.shields.io/badge/Platform-Linux%20%7C%20Windows%20%7C%20macOS-0EA5E9?style=flat-square)](https://github.com/deenqtt/mote/releases)
 [![License: MIT](https://img.shields.io/badge/License-MIT-334155?style=flat-square)](LICENSE)
 
-*Built to replace bloated Electron MQTT clients with a calm, keyboard-first, memory-bounded Rust desktop client — `3.63 MiB` `.deb`, `166 ms` cold startup, `2.25×–2.56×` lower multi-process RAM than MQTTX, and `0 B` default disk bloat.*
+*Built to replace bloated Electron MQTT clients with a calm, keyboard-first, memory-bounded Rust desktop client — **`3.9 MB` Linux `.deb`**, **`2.8 MB` Windows `.exe`**, **`59.69 kB` gzipped frontend**, `166 ms` cold startup, `2.25×–2.56×` lower multi-process RAM than MQTTX, and `0 B` default disk bloat.*
 
 </div>
 
@@ -42,30 +42,41 @@ Reproducible benchmark scripts, Mosquitto config, and raw CSV data live in [`ben
 
 ---
 
-## Download & Verify
+## Download & Verify (`v0.2.1`)
 
-Download pre-built installers from [GitHub Releases](https://github.com/deenqtt/mote/releases):
+Download pre-built installers from [GitHub Releases](https://github.com/deenqtt/mote/releases/latest):
 
-| Platform | Package | Install |
-| --- | --- | --- |
-| **Ubuntu 24.04+ / Debian (`amd64`)** | `Mote_*_amd64.deb` | `sudo apt install ./Mote_*_amd64.deb` |
-| **Linux (other distros, `amd64`)** | `Mote_*_amd64.AppImage` | `chmod +x Mote_*_amd64.AppImage && ./Mote_*_amd64.AppImage` |
-| **Windows (`x64`)** | `Mote_*_x64-setup.exe` or `.msi` | Run installer *(unsigned — see verification below)* |
-| **macOS (Apple Silicon & Intel)** | `Mote_*_universal.dmg` | Drag `Mote.app` to Applications *(unsigned — right-click → Open)* |
+| Platform | Package | Measured Size | Install |
+| --- | --- | --- | --- |
+| **Ubuntu 24.04+ / Debian (`amd64`)** | `Mote_0.2.1_amd64.deb` | `3.9 MB` | `sudo apt install ./Mote_0.2.1_amd64.deb` |
+| **Linux (other distros, `amd64`)** | `Mote_0.2.1_amd64.AppImage` | `79 MB` | `chmod +x Mote_0.2.1_amd64.AppImage && ./Mote_0.2.1_amd64.AppImage` |
+| **Windows (`x64`, NSIS)** | `Mote_0.2.1_x64-setup.exe` | `2.8 MB` | Run installer *(unsigned — verify below)* |
+| **Windows (`x64`, MSI)** | `Mote_0.2.1_x64_en-US.msi` | `3.7 MB` | Run installer *(unsigned — verify below)* |
+| **macOS (Apple Silicon & Intel)** | `Mote_0.2.1_universal.dmg` | `~6.7 MB` | Drag `Mote.app` to Applications *(unsigned — right-click → Open)* |
 
 ### Cryptographic Verification (Recommended)
 
-Every official release includes `SHA256SUMS.txt` and a [GitHub Build Provenance Attestation](https://docs.github.com/en/actions/security-for-github-actions/using-artifact-attestations):
+Every official release includes `SHA256SUMS.txt` and a verified [GitHub SLSA v1 Build Provenance Attestation](https://docs.github.com/en/actions/security-for-github-actions/using-artifact-attestations):
 
 ```bash
 # 1. Verify SHA-256 checksum
 sha256sum -c SHA256SUMS.txt --ignore-missing
 
-# 2. Verify SLSA build provenance (proves artifact was built directly by CI from this repo)
-gh attestation verify ./Mote_* --repo deenqtt/mote
+# 2. Verify SLSA v1 build provenance (proves binary was built directly by CI from this repo)
+gh attestation verify ./Mote_0.2.1_* --repo deenqtt/mote
 ```
 
 See [`SECURITY.md`](SECURITY.md) for OS keyring details, SmartScreen/Gatekeeper notes, and vulnerability reporting.
+
+---
+
+## What's New in `v0.2.x`
+
+- **Hardened MQTT Lifecycle & Graceful Shutdown:** Jittered exponential backoff (`±20%`), graceful `DISCONNECT` packet flush (250 ms timeout) on disconnect/reconnect/exit, fatal-vs-transient error classification (stops reconnect storms on auth `0x04`/`0x05` or invalid TLS certs), deduplicated resubscribe on `ConnAck`, and clean SQLite flush on app exit.
+- **Full Rust-Side Filtering & MQTT §4.7.2 Compliance:** Substring, MQTT wildcard (`+`/`#`), regex, and JSONPath filters execute in Rust over full payloads & full `MessageRing` history; `#`/`+` wildcards no longer leak `$SYS/...` topics unless explicitly matched.
+- **History Browser & Privacy-Aware JSONL Export:** New **History** tab in the Inspector with topic/payload/QoS/time filters, pagination, opt-in SQLite WAL storage (`0600` on Unix), and masked JSONL export.
+- **Honest Runtime Health & First-Run Onboarding:** Explicit UI badges for ring evictions, inbound/history drops, SQLite errors, and ephemeral keyring fallback; inline Reconnect/Edit error recovery; 1-click onboarding for local Mosquitto, custom brokers, or MQTTX JSON import.
+- **Production Supply-Chain & Security Hardening:** `cargo audit` (RustSec) + `npm audit` (`0` moderate+ vulnerabilities) + `cargo clippy -D warnings` + 81 automated tests enforced in CI across Linux, Windows, and macOS, with SLSA v1 Build Provenance Attestations.
 
 ---
 
@@ -133,36 +144,39 @@ Mote follows a **"Thick Rust Engine, Thin Reactive Viewport"** architecture — 
 
 ```text
 mote/
-├── Cargo.toml                    # Rust workspace manifest
+├── Cargo.toml                    # Rust workspace manifest (v0.2.1)
+├── .cargo/audit.toml             # Documented RustSec audit policy
 ├── crates/
 │   ├── mote-core/                # Pure Rust MQTT engine (zero Tauri/GUI deps)
-│   │   └── src/
-│   │       ├── types.rs          # Shared domain models & UiFrame IPC contract
-│   │       ├── ring.rs           # Dual-bounded MessageRing (count + bytes) & Pause snapshot
-│   │       ├── tree.rs           # Bounded TopicTree (10k cap, overflow, LRU, 60-pt sparklines)
-│   │       ├── filter.rs         # Substring, MQTT wildcard (+/#), Regex & JSONPath filter
-│   │       ├── diff.rs           # UTF-8/Binary sniffer, Hex dump, JSON diff + numeric deltas
-│   │       ├── macros.rs         # Declarative template macros ({{now}}, {{uuid}}, {{rand}}, {{seq}})
-│   │       └── client.rs         # Tokio MqttBrokerActor (rumqttc v3.1.1/v5, TLS/mTLS, PROD guard)
+│   │   ├── src/
+│   │   │   ├── types.rs          # Shared domain models, UiFrame & HistoryQuery IPC contract
+│   │   │   ├── ring.rs           # Dual-bounded MessageRing (count + bytes) & Pause snapshot
+│   │   │   ├── tree.rs           # Bounded TopicTree (10k cap, overflow, LRU, 60-pt sparklines)
+│   │   │   ├── filter.rs         # Substring, MQTT §4.7.2 wildcard (+/#), Regex & JSONPath filter
+│   │   │   ├── diff.rs           # UTF-8/Binary sniffer, Hex dump, JSON diff + numeric deltas
+│   │   │   ├── macros.rs         # Declarative template macros ({{now}}, {{uuid}}, {{rand}}, {{seq}})
+│   │   │   └── client.rs         # Tokio MqttBrokerActor (rumqttc 0.25, rustls 0.23, jitter, PROD guard)
+│   │   └── tests/
+│   │       └── connection_lifecycle.rs  # Real TCP & TLS lifecycle integration suite (8 tests)
 │   └── mote-storage/             # Persistence, OS keyring & migration (zero GUI deps)
 │       └── src/
-│           ├── config_store.rs   # Atomic JSON persistence (0600) in ~/.config/mote/
-│           ├── secrets.rs        # OS Keyring (secret-service) + Zeroizing<String>
-│           ├── history_db.rs     # Opt-in WAL SQLite (auto_vacuum=INCREMENTAL, zstd, indexes)
+│           ├── config_store.rs   # Atomic JSON persistence (0600 on Unix)
+│           ├── secrets.rs        # OS Keyring (Linux/macOS/Windows) + Zeroizing<String>
+│           ├── history_db.rs     # Opt-in WAL SQLite (0600, auto_vacuum=INCREMENTAL, zstd, search, JSONL)
 │           └── mqttx_import.rs   # 1-click MQTTX JSON importer -> OS keyring migration
-├── src-tauri/                    # Thin Tauri v2 shell (ACLs, CSP, 60 Hz Channel coalescer)
-│   ├── tauri.conf.json           # Window config, Linux-safe CSP, deb/AppImage targets
+├── src-tauri/                    # Thin Tauri v2 shell (ACLs, CSP, 60 Hz coalescer, RunEvent::Exit)
+│   ├── tauri.conf.json           # Window config, strict CSP, cross-platform bundle config
 │   ├── capabilities/default.json # Minimal ACLs (core:default + dialog:allow-open only)
-│   ├── icons/                    # Application icons
+│   ├── icons/                    # PNG, ICO (Windows), ICNS (macOS), SVG icons
 │   └── src/                      # main.rs (Wayland/NVIDIA guard), state.rs, commands.rs, lib.rs
-├── src/                          # Svelte 5 + Vite 6 + TypeScript reactive viewport
-│   ├── lib/                      # types.ts, bridge.ts (Tauri v2 IPC + Channel), format.ts
-│   └── components/               # Sidebar, TopicTreeNode, Inspector, PublishBar, CommandPalette, Modals
-├── docs/
-│   ├── architecture.md           # Detailed systems & storage architecture reference
-│   ├── design/                   # Editable FigCraft design source
-│   └── images/                   # UI & design system screenshots
-└── .github/workflows/build.yml   # Ubuntu 24.04 CI tests + .deb package build
+├── src/                          # Svelte 5 + Vite 6 + TypeScript reactive viewport (59.69 kB gzip)
+│   ├── lib/                      # types.ts, bridge.ts (21 IPC commands), format.ts, format.test.ts
+│   └── components/               # Sidebar, TopicTreeNode, Inspector, HistoryPanel, Onboarding, PublishBar, CommandPalette, Modals
+├── benchmarks/                   # Reproducible Xvfb runtime & Mosquitto throughput harnesses + raw CSV
+├── docs/                         # architecture.md, audit-baseline.md, threat-model.md, release-checklist.md, images/
+├── SECURITY.md                   # Security policy, SLSA verification & disclosure guide
+├── CHANGELOG.md                  # Full release history (v0.1.0 -> v0.2.1)
+└── .github/workflows/build.yml   # Hardened 3-OS CI (audit, clippy, tests, deb/AppImage/msi/exe/dmg, SLSA)
 ```
 
 ---
@@ -172,35 +186,41 @@ mote/
 ### Prerequisites (Ubuntu 24.04+)
 
 - **Rust** (stable toolchain via [rustup](https://rustup.rs/))
-- **Node.js 20+** & `npm`
-- **Tauri v2 Linux system libraries:**
+- **Node.js 22+** & `npm`
+- **Tauri v2 & Keyring Linux system libraries:**
 
 ```bash
 sudo apt update && sudo apt install -y \
   libwebkit2gtk-4.1-dev \
   libsoup-3.0-dev \
+  libjavascriptcoregtk-4.1-dev \
   librsvg2-dev \
   patchelf \
-  libssl-dev
+  libssl-dev \
+  libdbus-1-dev \
+  pkg-config
 ```
 
 ### Build & Test Commands
 
 ```bash
-# 1. Install frontend dependencies
-npm install
+# 1. Install frontend dependencies & verify zero moderate+ npm vulnerabilities
+npm ci
+npm audit --audit-level=moderate
 
-# 2. Run Rust engine & storage unit tests
-cargo test
+# 2. Run Rust clippy (-D warnings) and full workspace unit + TCP/TLS lifecycle tests
+cargo clippy --workspace --exclude mote-tauri --all-targets -- -D warnings
+cargo test --workspace --exclude mote-tauri
 
-# 3. Run frontend unit tests (Vitest) & production build
+# 3. Run frontend typecheck, unit tests (Vitest) & production build
+npm run check
 npm run test
 npm run build
 
 # 4. Run in development mode (hot-reloading Svelte 5 + Tauri v2)
 npx tauri dev
 
-# 5. Build native Linux bundles (.deb / AppImage)
+# 5. Build native bundles (.deb / .AppImage on Linux, .msi / .exe on Windows, .dmg on macOS)
 npx tauri build
 ```
 

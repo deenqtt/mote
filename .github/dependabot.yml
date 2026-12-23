@@ -1,19 +1,23 @@
+# Security-only Dependabot policy:
+# Setting `open-pull-requests-limit: 0` disables noisy automated version-bump PRs and
+# bot branches while keeping GitHub Dependabot Security Alerts & security updates active.
+# Dependency security is additionally enforced in CI via `cargo audit` and `npm audit`.
 version: 2
 updates:
   - package-ecosystem: "cargo"
     directory: "/"
     schedule:
-      interval: "weekly"
-    open-pull-requests-limit: 5
+      interval: "monthly"
+    open-pull-requests-limit: 0
 
   - package-ecosystem: "npm"
     directory: "/"
     schedule:
-      interval: "weekly"
-    open-pull-requests-limit: 5
+      interval: "monthly"
+    open-pull-requests-limit: 0
 
   - package-ecosystem: "github-actions"
     directory: "/"
     schedule:
-      interval: "weekly"
-    open-pull-requests-limit: 5
+      interval: "monthly"
+    open-pull-requests-limit: 0

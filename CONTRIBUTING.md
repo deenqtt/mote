@@ -5,16 +5,19 @@ Contributions, bug reports, protocol improvements, and UX refinements are welcom
 ## Prerequisites (Ubuntu 24.04+)
 
 - **Rust** stable toolchain (`rustup`)
-- **Node.js 20+** and `npm`
-- **Tauri v2 Linux dependencies** (required only for building/checking `src-tauri`):
+- **Node.js 22+** and `npm`
+- **Tauri v2 & Keyring Linux dependencies** (required only for building/checking on Linux):
 
 ```bash
 sudo apt update && sudo apt install -y \
   libwebkit2gtk-4.1-dev \
   libsoup-3.0-dev \
+  libjavascriptcoregtk-4.1-dev \
   librsvg2-dev \
   patchelf \
-  libssl-dev
+  libssl-dev \
+  libdbus-1-dev \
+  pkg-config
 ```
 
 ## Local Development Workflow
@@ -25,10 +28,13 @@ git clone https://github.com/deenqtt/mote.git
 cd mote
 npm install
 
-# 2. Run Rust engine & storage tests (works even without WebKitGTK headers)
+# 2. Run Rust clippy (-D warnings) and engine/storage tests (works even without WebKitGTK headers)
+cargo clippy --workspace --exclude mote-tauri --all-targets -- -D warnings
 cargo test --workspace --exclude mote-tauri
 
-# 3. Run frontend tests, typecheck & production build
+# 3. Run frontend security audit, typecheck, tests & production build
+npm audit --audit-level=moderate
+npm run check
 npm run test
 npm run build
 
