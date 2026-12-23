@@ -492,7 +492,8 @@ pub fn parse_sha256_fingerprint(input: &str) -> Result<[u8; 32]> {
         )));
     }
     let mut out = [0u8; 32];
-    for (idx, chunk) in hex_only.as_bytes().chunks_exact(2).enumerate() {
+    let (chunks, _) = hex_only.as_bytes().as_chunks::<2>();
+    for (idx, chunk) in chunks.iter().enumerate() {
         let s = std::str::from_utf8(chunk).expect("ascii hex");
         out[idx] = u8::from_str_radix(s, 16)
             .map_err(|e| MoteError::TlsConfig(format!("invalid SHA-256 hex: {e}")))?;

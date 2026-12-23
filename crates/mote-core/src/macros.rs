@@ -197,8 +197,8 @@ pub fn parse_hex_payload(input: &str) -> Result<Vec<u8>> {
     }
 
     let mut out = Vec::with_capacity(hex_digits.len() / 2);
-    let bytes = hex_digits.as_bytes();
-    for pair in bytes.chunks_exact(2) {
+    let (pairs, _) = hex_digits.as_bytes().as_chunks::<2>();
+    for pair in pairs {
         let s = std::str::from_utf8(pair).expect("ascii hex");
         let val = u8::from_str_radix(s, 16)
             .map_err(|e| MoteError::InvalidHexPayload(e.to_string()))?;
