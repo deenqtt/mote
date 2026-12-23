@@ -159,6 +159,33 @@ export interface BrokerStats {
   bufferedWhilePaused: number;
   treeCapped: boolean;
   ringBytes: number;
+  /** FIFO-evicted from the bounded in-memory ring (NOT MQTT transport loss) */
+  evictedCount?: number;
+  /** Inbound messages dropped because the ingest channel was saturated */
+  droppedInbound?: number;
+  /** Messages dropped from the opt-in SQLite writer queue */
+  historyDropped?: number;
+  /** Last SQLite history writer error, if any */
+  historyError?: string | null;
+  /** True when the OS keyring is unavailable and secrets are session-only */
+  keyringEphemeral?: boolean;
+}
+
+export interface HistoryQuery {
+  brokerId: string;
+  topicContains?: string | null;
+  payloadContains?: string | null;
+  qos?: number | null;
+  fromTsMs?: number | null;
+  toTsMs?: number | null;
+  limit?: number;
+  offset?: number;
+}
+
+export interface HistoryPage {
+  rows: MessageRecord[];
+  totalMatched: number;
+  hasMore: boolean;
 }
 
 export interface UiFrame {

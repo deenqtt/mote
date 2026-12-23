@@ -9,9 +9,11 @@
 
   export interface ProdConfirmPayload {
     title: string;
+    warnTitle?: string;
     warnBody: string;
     previewText: string;
     confirmLabel: string;
+    isProd?: boolean;
     onConfirm: () => void | Promise<void>;
   }
 
@@ -22,6 +24,7 @@
     activeBroker: BrokerConfig | null;
     importModalOpen: boolean;
     prodConfirm: ProdConfirmPayload | null;
+    keyringEphemeral?: boolean;
     onCloseBrokerModal: () => void;
     onSaveBroker: (config: BrokerConfig, password: string | null) => void;
     onDeleteBroker: (brokerId: string) => void;
@@ -40,6 +43,7 @@
     activeBroker,
     importModalOpen,
     prodConfirm,
+    keyringEphemeral = false,
     onCloseBrokerModal,
     onSaveBroker,
     onDeleteBroker,
@@ -207,6 +211,8 @@
   let importFileName = $state('');
   let importError = $state('');
 
+  const confirmIsProd = $derived(prodConfirm ? prodConfirm.isProd !== false : true);
+
   const importPreview = $derived.by(() => {
     if (!importJsonText.trim()) return null;
     try {
@@ -347,15 +353,29 @@
             </div>
 
             <div class="field">
-              <label for="b-pass">Password (OS Keyring)</label>
+              <label for="b-pass">Password ({keyringEphemeral ? 'Session-only' : 'OS Keyring'})</label>
               <input
                 id="b-pass"
                 type="password"
                 class="mono"
                 bind:value={bPassword}
-                placeholder={editingBroker?.secretRef ? '•••••••• (unchanged)' : 'stored in keyring'}
+                placeholder={
+                  editingBroker?.secretRef
+                    ? '•••••••• (unchanged)'
+                    : keyringEphemeral
+                      ? 'kept in memory only'
+                      : 'stored in keyring'
+                }
               />
             </div>
+
+            {#if keyringEphemeral}
+              <div class="field full">
+                <div class="keyring-notice">
+                  Session-only secrets (OS keyring unavailable) — passwords are kept in memory for this session and are never written to disk.
+                </div>
+              </div>
+            {/if}
 
             <div class="field full">
               <div class="check-row">
@@ -613,7 +633,7 @@
   </div>
 {/if}
 
-<!-- 4. Strict PROD Confirmation Modal -->
+<!-- 4. Confirmation Modal (Strict PROD & Destructive Guard) -->
 {#if prodConfirm}
   <div class="modal-backdrop" role="presentation" onclick={onCloseProdConfirm}>
     <div
@@ -621,7 +641,7 @@
       style="width:440px;"
       role="dialog"
       tabindex="-1"
-      aria-label="Confirm Production Action"
+      aria-label={prodConfirm.title}
       onclick={(e) => e.stopPropagation()}
       onkeydown={(e) => e.stopPropagation()}
     >
@@ -636,8 +656,10 @@
       </div>
 
       <div class="modal-body">
-        <div class="prod-warning-box">
-          <div class="prod-warning-title">Production broker guard</div>
+        <div class={confirmIsProd ? 'prod-warning-box' : 'confirm-notice-box'}>
+          <div class={confirmIsProd ? 'prod-warning-title' : 'confirm-notice-title'}>
+            {prodConfirm.warnTitle ?? (confirmIsProd ? 'Production broker guard' : 'Confirm action')}
+          </div>
           <div>{prodConfirm.warnBody}</div>
         </div>
         <div class="confirm-preview">{prodConfirm.previewText}</div>
@@ -647,7 +669,7 @@
         <button type="button" class="text-btn" onclick={onCloseProdConfirm}>Cancel</button>
         <button
           type="button"
-          class="btn-danger-solid"
+          class={confirmIsProd ? 'btn-danger-solid' : 'btn-mono'}
           onclick={() => {
             const fn = prodConfirm.onConfirm;
             onCloseProdConfirm();

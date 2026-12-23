@@ -2,8 +2,9 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use chrono::Utc;
-use mote_core::types::{MessageRecord, MqttV5Meta, PayloadEncoding};
-use rusqlite::{params, Connection, TransactionBehavior};
+use mote_core::types::{HistoryPage, HistoryQuery, MessageRecord, MqttV5Meta, PayloadEncoding};
+use rusqlite::types::Value;
+use rusqlite::{params, params_from_iter, Connection, TransactionBehavior};
 
 use crate::StorageError;
 
@@ -271,6 +272,198 @@ impl HistoryDb {
         }
         Ok(out)
     }
+
+    /// Searches history with optional topic/QoS/time/payload filters and pagination.
+    ///
+    /// Without `payload_contains` the page is served by indexed SQL `COUNT(*)` +
+    /// `LIMIT/OFFSET`. With it, rows are filtered by SQL first, then streamed and
+    /// decoded one at a time (zstd payloads included) so memory stays bounded to a page.
+    pub fn search_history(&self, query: &HistoryQuery) -> Result<HistoryPage, StorageError> {
+        let limit = clamp_history_limit(query.limit);
+        self.search_internal(query, limit, query.offset)
+    }
+
+    /// Exports matching rows (at most [`EXPORT_MAX_ROWS`], starting at `query.offset`,
+    /// newest first) as newline-delimited JSON. When `mask_sensitive` is set, values of
+    /// sensitive keys (passwords, tokens, secrets, ...) are replaced with `"••••"`,
+    /// including inside JSON payload text.
+    pub fn export_jsonl(
+        &self,
+        query: &HistoryQuery,
+        mask_sensitive: bool,
+    ) -> Result<String, StorageError> {
+        let page = self.search_internal(query, EXPORT_MAX_ROWS, query.offset)?;
+        let mut out = String::new();
+        for rec in &page.rows {
+            let mut value = serde_json::to_value(rec)?;
+            if mask_sensitive {
+                mask_sensitive_value(&mut value);
+                if let Some(text) = rec_payload_text_mut(&mut value) {
+                    if let Ok(mut inner) = serde_json::from_str::<serde_json::Value>(text) {
+                        if inner.is_object() || inner.is_array() {
+                            mask_sensitive_value(&mut inner);
+                            *text = serde_json::to_string(&inner)?;
+                        }
+                    }
+                }
+            }
+            out.push_str(&serde_json::to_string(&value)?);
+            out.push('\n');
+        }
+        Ok(out)
+    }
+
+    fn search_internal(
+        &self,
+        query: &HistoryQuery,
+        limit: usize,
+        offset: usize,
+    ) -> Result<HistoryPage, StorageError> {
+        let mut where_sql = String::from("broker_id = ?");
+        let mut args: Vec<Value> = vec![Value::Text(query.broker_id.clone())];
+        if let Some(topic) = query.topic_contains.as_deref().filter(|t| !t.is_empty()) {
+            where_sql.push_str(" AND topic LIKE ? ESCAPE '\\'");
+            args.push(Value::Text(format!("%{}%", escape_like(topic))));
+        }
+        if let Some(qos) = query.qos {
+            where_sql.push_str(" AND qos = ?");
+            args.push(Value::Integer(i64::from(qos)));
+        }
+        if let Some(from) = query.from_ts_ms {
+            where_sql.push_str(" AND ts_ms >= ?");
+            args.push(Value::Integer(from));
+        }
+        if let Some(to) = query.to_ts_ms {
+            where_sql.push_str(" AND ts_ms <= ?");
+            args.push(Value::Integer(to));
+        }
+
+        let needle = query
+            .payload_contains
+            .as_deref()
+            .filter(|n| !n.is_empty())
+            .map(str::to_lowercase);
+
+        let select_cols = "msg_id, broker_id, topic, ts_ms, qos, retain, outgoing,
+                    size_bytes, encoding, compressed, payload, payload_hex, v5_json";
+
+        let (rows, total): (Vec<MessageRecord>, u64) = match needle {
+            None => {
+                let total: i64 = self.conn.query_row(
+                    &format!("SELECT COUNT(*) FROM messages WHERE {where_sql}"),
+                    params_from_iter(args.iter()),
+                    |r| r.get(0),
+                )?;
+                let mut page_args = args.clone();
+                page_args.push(Value::Integer(limit as i64));
+                page_args.push(Value::Integer(offset as i64));
+                let mut stmt = self.conn.prepare(&format!(
+                    "SELECT {select_cols} FROM messages WHERE {where_sql}
+                     ORDER BY ts_ms DESC, id DESC LIMIT ? OFFSET ?"
+                ))?;
+                let mapped = stmt.query_map(params_from_iter(page_args.iter()), decode_row)?;
+                let mut rows = Vec::new();
+                for row in mapped {
+                    rows.push(row?);
+                }
+                (rows, total.max(0) as u64)
+            }
+            Some(needle) => {
+                let mut stmt = self.conn.prepare(&format!(
+                    "SELECT {select_cols} FROM messages WHERE {where_sql}
+                     ORDER BY ts_ms DESC, id DESC"
+                ))?;
+                let mut cursor = stmt.query(params_from_iter(args.iter()))?;
+                let mut rows = Vec::new();
+                let mut matched: u64 = 0;
+                while let Some(row) = cursor.next()? {
+                    let rec = decode_row(row)?;
+                    if !rec.payload_text.to_lowercase().contains(&needle) {
+                        continue;
+                    }
+                    let idx = matched as usize;
+                    if idx >= offset && rows.len() < limit {
+                        rows.push(rec);
+                    }
+                    matched += 1;
+                }
+                (rows, matched)
+            }
+        };
+
+        let has_more = (offset as u64).saturating_add(rows.len() as u64) < total;
+        Ok(HistoryPage {
+            rows,
+            total_matched: total,
+            has_more,
+        })
+    }
+}
+
+/// Maximum rows returned by [`HistoryDb::export_jsonl`].
+pub const EXPORT_MAX_ROWS: usize = 5_000;
+const MAX_PAGE_LIMIT: usize = 500;
+const DEFAULT_PAGE_LIMIT: usize = 50;
+const MASK: &str = "••••";
+
+fn clamp_history_limit(limit: usize) -> usize {
+    if limit == 0 {
+        DEFAULT_PAGE_LIMIT
+    } else {
+        limit.min(MAX_PAGE_LIMIT)
+    }
+}
+
+fn escape_like(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for c in s.chars() {
+        if matches!(c, '%' | '_' | '\\') {
+            out.push('\\');
+        }
+        out.push(c);
+    }
+    out
+}
+
+fn is_sensitive_key(key: &str) -> bool {
+    let k = key.to_lowercase().replace(['-', ' '], "_");
+    k == "auth"
+        || [
+            "password",
+            "passwd",
+            "secret",
+            "token",
+            "api_key",
+            "apikey",
+            "authorization",
+            "credential",
+            "private_key",
+        ]
+        .iter()
+        .any(|needle| k.contains(needle))
+}
+
+fn mask_sensitive_value(value: &mut serde_json::Value) {
+    match value {
+        serde_json::Value::Object(map) => {
+            for (k, v) in map.iter_mut() {
+                if is_sensitive_key(k) {
+                    *v = serde_json::Value::String(MASK.to_string());
+                } else {
+                    mask_sensitive_value(v);
+                }
+            }
+        }
+        serde_json::Value::Array(items) => items.iter_mut().for_each(mask_sensitive_value),
+        _ => {}
+    }
+}
+
+fn rec_payload_text_mut(value: &mut serde_json::Value) -> Option<&mut String> {
+    match value.get_mut("payloadText")? {
+        serde_json::Value::String(s) => Some(s),
+        _ => None,
+    }
 }
 
 fn init_database(conn: &Connection) -> Result<(), StorageError> {
@@ -329,11 +522,7 @@ fn decode_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<MessageRecord> {
 
     let raw_bytes = if compressed != 0 {
         zstd::decode_all(payload_blob.as_slice()).map_err(|e| {
-            rusqlite::Error::FromSqlConversionFailure(
-                10,
-                rusqlite::types::Type::Blob,
-                Box::new(e),
-            )
+            rusqlite::Error::FromSqlConversionFailure(10, rusqlite::types::Type::Blob, Box::new(e))
         })?
     } else {
         payload_blob
@@ -345,11 +534,7 @@ fn decode_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<MessageRecord> {
 
     let v5: Option<MqttV5Meta> = match v5_json {
         Some(raw) => Some(serde_json::from_str(&raw).map_err(|e| {
-            rusqlite::Error::FromSqlConversionFailure(
-                12,
-                rusqlite::types::Type::Text,
-                Box::new(e),
-            )
+            rusqlite::Error::FromSqlConversionFailure(12, rusqlite::types::Type::Text, Box::new(e))
         })?),
         None => None,
     };
@@ -409,7 +594,13 @@ mod tests {
         }
     }
 
-    fn make_record(id: u64, broker_id: &str, topic: &str, ts_ms: i64, payload: String) -> MessageRecord {
+    fn make_record(
+        id: u64,
+        broker_id: &str,
+        topic: &str,
+        ts_ms: i64,
+        payload: String,
+    ) -> MessageRecord {
         let size_bytes = payload.len();
         MessageRecord {
             id,
@@ -441,7 +632,10 @@ mod tests {
         // auto_vacuum == 2 means INCREMENTAL (only works when set before CREATE TABLE)
         assert_eq!(db.pragma_auto_vacuum().unwrap(), 2);
         assert_eq!(db.pragma_journal_mode().unwrap().to_lowercase(), "wal");
-        assert_eq!(db.pragma_journal_size_limit().unwrap(), WAL_SIZE_LIMIT_BYTES);
+        assert_eq!(
+            db.pragma_journal_size_limit().unwrap(),
+            WAL_SIZE_LIMIT_BYTES
+        );
 
         let indexes = db.list_indexes().unwrap();
         assert!(indexes.contains(&"idx_messages_conn_topic_ts".to_string()));
@@ -453,9 +647,27 @@ mod tests {
         assert!(large_payload.len() > COMPRESSION_THRESHOLD_BYTES);
 
         let batch = vec![
-            make_record(1, "broker-a", "smartrack/rack-01/temp", now - 2_000, small_payload.clone()),
-            make_record(2, "broker-a", "smartrack/rack-01/temp", now - 1_000, large_payload.clone()),
-            make_record(3, "broker-a", "smartrack/rack-01/power", now, r#"{"w":420}"#.to_string()),
+            make_record(
+                1,
+                "broker-a",
+                "smartrack/rack-01/temp",
+                now - 2_000,
+                small_payload.clone(),
+            ),
+            make_record(
+                2,
+                "broker-a",
+                "smartrack/rack-01/temp",
+                now - 1_000,
+                large_payload.clone(),
+            ),
+            make_record(
+                3,
+                "broker-a",
+                "smartrack/rack-01/power",
+                now,
+                r#"{"w":420}"#.to_string(),
+            ),
         ];
 
         assert_eq!(db.insert_batch(&batch).unwrap(), 3);
@@ -467,10 +679,12 @@ mod tests {
                 .conn
                 .prepare("SELECT msg_id, compressed, length(payload) FROM messages ORDER BY msg_id")
                 .unwrap();
-            stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get::<_, i64>(2)? as usize)))
-                .unwrap()
-                .map(|r| r.unwrap())
-                .collect()
+            stmt.query_map([], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get::<_, i64>(2)? as usize))
+            })
+            .unwrap()
+            .map(|r| r.unwrap())
+            .collect()
         };
         assert_eq!(compressed_flags[0].1, 0); // small payload uncompressed
         assert_eq!(compressed_flags[1].1, 1); // large payload zstd-compressed
@@ -570,7 +784,10 @@ mod tests {
             main + wal
         };
         let before = total_size();
-        assert!(before > 500_000, "expected >500 KB before prune, got {before}");
+        assert!(
+            before > 500_000,
+            "expected >500 KB before prune, got {before}"
+        );
 
         db.prune_and_vacuum(50, 7).unwrap();
         let after = total_size();
@@ -602,7 +819,13 @@ mod tests {
             payload_hex: Some("de ad be ef".to_string()),
             v5: None,
         };
-        let other_rec = make_record(99, "b-other", "plc/frame", now, r#"{"ok":true}"#.to_string());
+        let other_rec = make_record(
+            99,
+            "b-other",
+            "plc/frame",
+            now,
+            r#"{"ok":true}"#.to_string(),
+        );
 
         db.insert_batch(&[bin_rec, other_rec]).unwrap();
 
@@ -613,5 +836,173 @@ mod tests {
         assert!(hist[0].outgoing);
         assert_eq!(hist[0].payload_hex.as_deref(), Some("de ad be ef"));
         assert_eq!(db.query_recent("b-bin", 0).unwrap().len(), 0);
+    }
+
+    fn make_with(id: u64, topic: &str, ts: i64, qos: u8, payload: String) -> MessageRecord {
+        let mut r = make_record(id, "b1", topic, ts, payload);
+        r.qos = qos;
+        r
+    }
+
+    #[test]
+    fn search_history_paginates_and_filters_by_topic_qos_time_and_zstd_payload() {
+        let mut db = HistoryDb::open_in_memory().unwrap();
+        let big = format!(
+            r#"{{"blob":"{}","needle":"NeedleHere"}}"#,
+            "x".repeat(4_000)
+        );
+        let mut recs = Vec::new();
+        for i in 0..10u64 {
+            recs.push(make_with(
+                i,
+                "plant/temp_1",
+                1_000 + i as i64,
+                (i % 3) as u8,
+                format!(r#"{{"v":{i}}}"#),
+            ));
+        }
+        recs.push(make_with(20, "plant/humidity", 2_000, 1, big));
+        recs.push(make_with(
+            21,
+            "plant/x",
+            2_001,
+            1,
+            r#"{"v":"other"}"#.into(),
+        ));
+        recs.push(make_record(
+            30,
+            "other-broker",
+            "plant/temp_1",
+            1_000,
+            "{}".into(),
+        ));
+        db.insert_batch(&recs).unwrap();
+
+        let q = HistoryQuery {
+            broker_id: "b1".into(),
+            limit: 4,
+            ..Default::default()
+        };
+        let p1 = db.search_history(&q).unwrap();
+        assert_eq!(p1.total_matched, 12);
+        assert_eq!(p1.rows.len(), 4);
+        assert!(p1.has_more);
+        assert_eq!(p1.rows[0].id, 21);
+        let p3 = db
+            .search_history(&HistoryQuery {
+                offset: 8,
+                ..q.clone()
+            })
+            .unwrap();
+        assert_eq!(p3.rows.len(), 4);
+        assert!(!p3.has_more);
+
+        // topic filter with LIKE wildcard escaping: `_` must be literal
+        let t = db
+            .search_history(&HistoryQuery {
+                topic_contains: Some("temp_1".into()),
+                ..q.clone()
+            })
+            .unwrap();
+        assert_eq!(t.total_matched, 10);
+        let t = db
+            .search_history(&HistoryQuery {
+                topic_contains: Some("temp%".into()),
+                ..q.clone()
+            })
+            .unwrap();
+        assert_eq!(t.total_matched, 0);
+
+        // qos + time range
+        let f = db
+            .search_history(&HistoryQuery {
+                topic_contains: Some("temp".into()),
+                qos: Some(0),
+                from_ts_ms: Some(1_001),
+                to_ts_ms: Some(1_009),
+                ..q.clone()
+            })
+            .unwrap();
+        assert_eq!(f.total_matched, 3); // i = 3, 6, 9
+        assert!(f.rows.iter().all(|r| r.qos == 0));
+
+        // zstd payload, case-insensitive substring
+        let z = db
+            .search_history(&HistoryQuery {
+                payload_contains: Some("needlehere".into()),
+                ..q.clone()
+            })
+            .unwrap();
+        assert_eq!(z.total_matched, 1);
+        assert_eq!(z.rows[0].id, 20);
+        assert!(z.rows[0].payload_text.len() > COMPRESSION_THRESHOLD_BYTES);
+        assert!(!z.has_more);
+
+        // payload filter pagination
+        let pp = db
+            .search_history(&HistoryQuery {
+                payload_contains: Some("\"v\"".into()),
+                limit: 5,
+                offset: 5,
+                ..q.clone()
+            })
+            .unwrap();
+        assert_eq!(pp.total_matched, 11);
+        assert_eq!(pp.rows.len(), 5);
+        assert!(pp.has_more);
+
+        // limit clamping: 0 -> default 50, huge -> 500
+        assert_eq!(clamp_history_limit(0), 50);
+        assert_eq!(clamp_history_limit(10_000), 500);
+    }
+
+    #[test]
+    fn export_jsonl_supports_privacy_masking() {
+        let mut db = HistoryDb::open_in_memory().unwrap();
+        db.insert_batch(&[
+            make_with(
+                1,
+                "dev/login",
+                10,
+                0,
+                r#"{"user":"bob","password":"hunter2","nested":{"api_key":"k-123","ok":1}}"#.into(),
+            ),
+            make_with(2, "dev/plain", 11, 0, "not json".into()),
+        ])
+        .unwrap();
+        let q = HistoryQuery {
+            broker_id: "b1".into(),
+            ..Default::default()
+        };
+
+        let raw = db.export_jsonl(&q, false).unwrap();
+        assert_eq!(raw.lines().count(), 2);
+        assert!(raw.contains("hunter2"));
+        for line in raw.lines() {
+            serde_json::from_str::<serde_json::Value>(line).unwrap();
+        }
+
+        let masked = db.export_jsonl(&q, true).unwrap();
+        assert_eq!(masked.lines().count(), 2);
+        assert!(!masked.contains("hunter2"));
+        assert!(!masked.contains("k-123"));
+        assert!(masked.contains("••••"));
+        assert!(masked.contains("bob"));
+        assert!(masked.contains("not json"));
+        let first: serde_json::Value =
+            serde_json::from_str(masked.lines().last().unwrap()).unwrap();
+        let payload: serde_json::Value =
+            serde_json::from_str(first["payloadText"].as_str().unwrap()).unwrap();
+        assert_eq!(payload["password"], "••••");
+        assert_eq!(payload["nested"]["api_key"], "••••");
+        assert_eq!(payload["nested"]["ok"], 1);
+    }
+
+    #[test]
+    fn open_corrupt_database_returns_error_without_panic() {
+        let tmp = TempDbFile::new("corrupt");
+        fs::write(&tmp.0, vec![0xA5u8; 4096]).unwrap();
+        let res = HistoryDb::open(&tmp.0);
+        assert!(matches!(res, Err(StorageError::Sqlite(_))), "got {res:?}");
     }
 }

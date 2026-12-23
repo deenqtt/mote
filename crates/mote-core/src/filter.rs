@@ -184,7 +184,13 @@ fn looks_like_mqtt_wildcard(s: &str) -> bool {
 }
 
 /// MQTT wildcard topic matcher supporting `+` (single-level) and `#` (multi-level suffix).
+///
+/// Per MQTT §4.7.2, a filter whose first level is a wildcard (`#` or `+`) never matches a topic
+/// whose first level starts with `$` (e.g. `$SYS/broker/load`); an explicit `$SYS/#` does.
 pub fn mqtt_topic_matches(filter: &str, topic: &str) -> bool {
+    if topic.starts_with('$') && (filter.starts_with('#') || filter.starts_with('+')) {
+        return false;
+    }
     if filter == "#" {
         return true;
     }
@@ -223,6 +229,9 @@ pub fn mqtt_topic_matches(filter: &str, topic: &str) -> bool {
 
 /// MQTT spec-compliant check including the `a/#` matches `a` rule.
 pub fn mqtt_topic_matches_spec(filter: &str, topic: &str) -> bool {
+    if topic.starts_with('$') && (filter.starts_with('#') || filter.starts_with('+')) {
+        return false;
+    }
     if mqtt_topic_matches(filter, topic) {
         return true;
     }
@@ -468,6 +477,45 @@ mod tests {
 
         assert!(mqtt_topic_matches_spec("a/b/#", "a/b"));
         assert!(mqtt_topic_matches_spec("a/b/#", "a/b/c/d"));
+    }
+
+    #[test]
+    fn dollar_topics_follow_mqtt_4_7_2() {
+        assert!(!mqtt_topic_matches("#", "$SYS/broker/load"));
+        assert!(!mqtt_topic_matches_spec("#", "$SYS/broker/load"));
+        assert!(!mqtt_topic_matches("+/broker/load", "$SYS/broker/load"));
+        assert!(!mqtt_topic_matches_spec("+/#", "$SYS/broker/load"));
+        assert!(mqtt_topic_matches("$SYS/#", "$SYS/broker/load"));
+        assert!(mqtt_topic_matches_spec("$SYS/#", "$SYS/broker/load"));
+        assert!(mqtt_topic_matches_spec("$SYS/#", "$SYS"));
+        assert!(mqtt_topic_matches("$SYS/+/load", "$SYS/broker/load"));
+        assert!(mqtt_topic_matches("#", "sys/broker/load"));
+        // `$` only matters at the first level.
+        assert!(mqtt_topic_matches("a/+", "a/$b"));
+        assert!(mqtt_topic_matches_spec("a/#", "a/$b/c"));
+
+        let f = TopicFilter::parse("#").unwrap();
+        assert!(!f.matches_topic_and_payload("$SYS/broker/load", ""));
+        assert!(f.matches_topic_and_payload("factory/a", ""));
+        let plus = TopicFilter::parse("+/broker/load").unwrap();
+        assert!(!plus.matches_topic_and_payload("$SYS/broker/load", ""));
+        let sys = TopicFilter::parse("$SYS/#").unwrap();
+        assert!(sys.matches_topic_and_payload("$SYS/broker/load", ""));
+    }
+
+    #[test]
+    fn empty_levels_and_special_chars_match_literally() {
+        assert!(mqtt_topic_matches("a//b", "a//b"));
+        assert!(!mqtt_topic_matches("a//b", "a/b"));
+        assert!(mqtt_topic_matches("a/+/b", "a//b"));
+        assert!(mqtt_topic_matches("a/#", "a//b"));
+        assert!(mqtt_topic_matches("/+", "/x"));
+        assert!(!mqtt_topic_matches("+", "/x"));
+        assert!(mqtt_topic_matches("sensor/温度/+", "sensor/温度/1"));
+        assert!(mqtt_topic_matches("a b/+", "a b/c d"));
+        assert!(mqtt_topic_matches("a/$b", "a/$b"));
+        assert!(!mqtt_topic_matches("a/+", "a/b/c"));
+        assert!(mqtt_topic_matches_spec("a//#", "a/"));
     }
 
     #[test]

@@ -1,5 +1,6 @@
 use mote_core::types::{
-    AppSettings, BrokerConfig, PublishPreset, PublishRequest, SubscriptionSpec, UiFrame,
+    AppSettings, BrokerConfig, HistoryPage, HistoryQuery, PublishPreset, PublishRequest,
+    SubscriptionSpec, UiFrame,
 };
 use tauri::ipc::Channel;
 use tauri::State;
@@ -90,6 +91,36 @@ pub fn select_topic(
     topic: Option<String>,
 ) -> Result<(), String> {
     state.select_topic(broker_id, topic)
+}
+
+/// Applies a Rust-side topic/payload filter (substring, MQTT wildcard, `/regex/`, JSONPath).
+/// Invalid regex / JSONPath returns a clean error string and keeps the previous filter.
+#[tauri::command]
+pub fn set_filter(
+    state: State<'_, AppState>,
+    broker_id: String,
+    query: String,
+) -> Result<(), String> {
+    state.set_filter(broker_id, query)
+}
+
+/// Paginated search of one broker's opt-in SQLite history (runs on the blocking pool).
+#[tauri::command]
+pub async fn query_history(
+    state: State<'_, AppState>,
+    query: HistoryQuery,
+) -> Result<HistoryPage, String> {
+    state.query_history(query).await
+}
+
+/// Exports matching history rows as JSONL text, optionally masking sensitive values.
+#[tauri::command]
+pub async fn export_history_jsonl(
+    state: State<'_, AppState>,
+    query: HistoryQuery,
+    mask_sensitive: bool,
+) -> Result<String, String> {
+    state.export_history_jsonl(query, mask_sensitive).await
 }
 
 #[tauri::command]

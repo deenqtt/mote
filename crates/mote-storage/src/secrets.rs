@@ -123,6 +123,7 @@ impl SecretBackend for MemorySecretStore {
 #[derive(Clone)]
 pub struct SecretStore {
     backend: Arc<dyn SecretBackend>,
+    ephemeral: bool,
 }
 
 impl std::fmt::Debug for SecretStore {
@@ -141,6 +142,7 @@ impl SecretStore {
     pub fn with_service(service: impl Into<String>) -> Self {
         Self {
             backend: Arc::new(KeyringBackend::new(service)),
+            ephemeral: false,
         }
     }
 
@@ -148,12 +150,22 @@ impl SecretStore {
     pub fn in_memory() -> Self {
         Self {
             backend: Arc::new(MemorySecretStore::new()),
+            ephemeral: true,
         }
     }
 
-    /// Uses a custom `SecretBackend` implementation.
+    /// Uses a custom `SecretBackend` implementation (assumed persistent).
     pub fn with_backend(backend: Arc<dyn SecretBackend>) -> Self {
-        Self { backend }
+        Self {
+            backend,
+            ephemeral: false,
+        }
+    }
+
+    /// `true` when secrets live only in process memory (in-memory store or keyring
+    /// fallback) and will be lost on exit; `false` when backed by the OS keyring.
+    pub fn is_ephemeral(&self) -> bool {
+        self.ephemeral
     }
 
     /// Probes the OS keyring; if unavailable (e.g., headless session with no D-Bus
@@ -163,6 +175,7 @@ impl SecretStore {
         match keyring.get_secret("__mote_probe__") {
             Ok(_) => Self {
                 backend: Arc::new(keyring),
+                ephemeral: false,
             },
             Err(err) => {
                 warn!(
@@ -209,7 +222,10 @@ mod tests {
         assert_eq!(fetched.as_str(), "s3cr3t-pass");
 
         store.set(&key, "rotated-pass").unwrap();
-        let rotated = store.get(&key).unwrap().expect("updated secret should exist");
+        let rotated = store
+            .get(&key)
+            .unwrap()
+            .expect("updated secret should exist");
         assert_eq!(rotated.as_str(), "rotated-pass");
 
         store.delete(&key).unwrap();
@@ -217,5 +233,11 @@ mod tests {
 
         // Idempotent delete
         store.delete(&key).unwrap();
+    }
+
+    #[test]
+    fn ephemeral_flag_reflects_backend() {
+        assert!(SecretStore::in_memory().is_ephemeral());
+        assert!(!SecretStore::os_keyring().is_ephemeral());
     }
 }

@@ -246,6 +246,68 @@ pub struct BrokerStats {
     pub buffered_while_paused: u64,
     pub tree_capped: bool,
     pub ring_bytes: usize,
+    /// Messages FIFO-evicted from the bounded in-memory ring buffer (NOT transport loss).
+    #[serde(default)]
+    pub evicted_count: u64,
+    /// Inbound messages dropped because the actor-to-coalescer channel was saturated.
+    #[serde(default)]
+    pub dropped_inbound: u64,
+    /// Messages dropped from the opt-in SQLite writer queue because disk writes fell behind.
+    #[serde(default)]
+    pub history_dropped: u64,
+    /// Last error reported by the opt-in SQLite history writer, if any.
+    #[serde(default)]
+    pub history_error: Option<String>,
+    /// True when the OS keyring was unavailable and secrets are stored in session-only memory.
+    #[serde(default)]
+    pub keyring_ephemeral: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HistoryQuery {
+    pub broker_id: String,
+    #[serde(default)]
+    pub topic_contains: Option<String>,
+    #[serde(default)]
+    pub payload_contains: Option<String>,
+    #[serde(default)]
+    pub qos: Option<u8>,
+    #[serde(default)]
+    pub from_ts_ms: Option<i64>,
+    #[serde(default)]
+    pub to_ts_ms: Option<i64>,
+    #[serde(default = "default_history_limit")]
+    pub limit: usize,
+    #[serde(default)]
+    pub offset: usize,
+}
+
+fn default_history_limit() -> usize {
+    50
+}
+
+impl Default for HistoryQuery {
+    fn default() -> Self {
+        Self {
+            broker_id: String::new(),
+            topic_contains: None,
+            payload_contains: None,
+            qos: None,
+            from_ts_ms: None,
+            to_ts_ms: None,
+            limit: default_history_limit(),
+            offset: 0,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct HistoryPage {
+    pub rows: Vec<MessageRecord>,
+    pub total_matched: u64,
+    pub has_more: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

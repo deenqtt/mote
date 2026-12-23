@@ -1,4 +1,10 @@
-import type { DiffEntry, MessageRecord, PayloadEncoding, TopicNodeSnapshot } from './types';
+import type {
+  BrokerStats,
+  DiffEntry,
+  MessageRecord,
+  PayloadEncoding,
+  TopicNodeSnapshot
+} from './types';
 
 export const SENSITIVE_KEYS = new Set([
   'password',
@@ -253,6 +259,9 @@ export function mqttWildcardMatch(topic: string, pattern: string): boolean {
   if (!p) return true;
   const tSegs = topic.split('/');
   const pSegs = p.split('/');
+  // MQTT 5.0 §4.7.2: a topic starting with '$' is NOT matched by a filter starting
+  // with a wildcard ('#' or '+'). Only an explicit '$SYS/#'-style prefix matches it.
+  if (tSegs[0].startsWith('$') && (pSegs[0] === '#' || pSegs[0] === '+')) return false;
   for (let i = 0; i < pSegs.length; i++) {
     if (pSegs[i] === '#') return true;
     if (i >= tSegs.length) return false;
@@ -556,4 +565,146 @@ export function getMessageCopyText(msg: MessageRecord): string {
     return bytesToHex(base64ToBytes(msg.payloadText));
   }
   return msg.payloadText;
+}
+
+
+/* ============================================================
+   FILTER VALIDATION (surface invalid regex / JSONPath cleanly)
+   ============================================================ */
+
+/** Returns a concise human error for a malformed filter query, or null when valid. */
+export function validateFilterQuery(query: string): string | null {
+  const q = (query || '').trim();
+  if (!q) return null;
+  if (q.startsWith('$.')) {
+    return /^(\$\.[a-zA-Z0-9_.\-]+)\s*(==|!=|>=|<=|>|<)\s*(.+)$/.test(q)
+      ? null
+      : 'Invalid JSONPath — expected $.field <op> value (==, !=, >, >=, <, <=)';
+  }
+  if (q.startsWith('/') && q.length >= 2) {
+    const lastSlash = q.lastIndexOf('/');
+    if (lastSlash > 0) {
+      const flags = q.slice(lastSlash + 1);
+      if (/^[gimsuy]*$/.test(flags)) {
+        try {
+          new RegExp(q.slice(1, lastSlash), flags);
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : String(err);
+          return `Invalid regex — ${msg.replace(/^Invalid regular expression:\s*/i, '')}`;
+        }
+      }
+    }
+  }
+  return null;
+}
+
+/* ============================================================
+   HONEST BACKEND HEALTH (evicted / dropped / storage / keyring)
+   ============================================================ */
+
+export interface HealthNote {
+  kind: 'evicted' | 'dropped' | 'history' | 'keyring';
+  tone: 'muted' | 'warn';
+  short: string;
+  detail: string;
+}
+
+export function describeBackendHealth(stats: BrokerStats | null | undefined): HealthNote[] {
+  if (!stats) return [];
+  const notes: HealthNote[] = [];
+  const evicted = stats.evictedCount ?? 0;
+  if (evicted > 0) {
+    notes.push({
+      kind: 'evicted',
+      tone: 'muted',
+      short: `Ring evicted ${evicted.toLocaleString('en-US')}`,
+      detail: `Ring evicted ${evicted.toLocaleString('en-US')} (oldest rotated, not MQTT loss)`
+    });
+  }
+  const dropped = stats.droppedInbound ?? 0;
+  if (dropped > 0) {
+    notes.push({
+      kind: 'dropped',
+      tone: 'warn',
+      short: `Dropped ${dropped.toLocaleString('en-US')}`,
+      detail: `Dropped ${dropped.toLocaleString('en-US')} (backpressure)`
+    });
+  }
+  const histDropped = stats.historyDropped ?? 0;
+  if (stats.historyError || histDropped > 0) {
+    const parts: string[] = [];
+    if (stats.historyError) parts.push(stats.historyError);
+    if (histDropped > 0) parts.push(`${histDropped.toLocaleString('en-US')} not persisted`);
+    notes.push({
+      kind: 'history',
+      tone: 'warn',
+      short: 'History storage error',
+      detail: `SQLite history: ${parts.join(' · ')}`
+    });
+  }
+  if (stats.keyringEphemeral === true) {
+    notes.push({
+      kind: 'keyring',
+      tone: 'muted',
+      short: 'Session-only secrets',
+      detail: 'Session-only secrets (OS keyring unavailable)'
+    });
+  }
+  return notes;
+}
+
+/* ============================================================
+   HISTORY BROWSER HELPERS
+   ============================================================ */
+
+export type HistoryRange = '1h' | '24h' | '7d' | 'all';
+
+export function historyRangeFromTs(range: HistoryRange, nowMs: number = Date.now()): number | null {
+  switch (range) {
+    case '1h':
+      return nowMs - 3_600_000;
+    case '24h':
+      return nowMs - 86_400_000;
+    case '7d':
+      return nowMs - 7 * 86_400_000;
+    default:
+      return null;
+  }
+}
+
+export function formatHistoryWindow(offset: number, rowCount: number, total: number): string {
+  if (total <= 0 || rowCount <= 0) return 'No matching messages';
+  const start = offset + 1;
+  const end = offset + rowCount;
+  return `Showing ${start.toLocaleString('en-US')}–${end.toLocaleString('en-US')} of ${total.toLocaleString('en-US')}`;
+}
+
+export function formatDateTime(tsMs: number): string {
+  const d = new Date(tsMs);
+  const pad = (n: number) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
+}
+
+/** One JSONL line per message. With `maskSensitive`, secrets/IPs/binary are redacted. */
+export function messageToJsonlLine(msg: MessageRecord, maskSensitive: boolean): string {
+  const rec: MessageRecord = maskSensitive
+    ? {
+        ...msg,
+        payloadText:
+          msg.encoding === 'binary' ? '' : maskPayloadText(msg.payloadText, true),
+        payloadHex: null
+      }
+    : msg;
+  return JSON.stringify(rec);
+}
+
+export function buildHistoryJsonl(rows: MessageRecord[], maskSensitive: boolean): string {
+  return rows.map((r) => messageToJsonlLine(r, maskSensitive)).join('\n');
+}
+
+/** Bounded, honest reason line for the inline connection status bar. */
+export function conciseStatusDetail(detail: string | null | undefined, max = 110): string {
+  const t = (detail || '').replace(/\s+/g, ' ').trim();
+  if (t.length <= max) return t;
+  return `${t.slice(0, max - 1)}…`;
 }

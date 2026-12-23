@@ -2,6 +2,7 @@ mod commands;
 mod state;
 
 use state::AppState;
+use tauri::Manager;
 use tracing_subscriber::EnvFilter;
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -43,7 +44,16 @@ pub fn run() {
             commands::get_settings,
             commands::save_settings,
             commands::subscribe_frames,
+            commands::set_filter,
+            commands::query_history,
+            commands::export_history_jsonl,
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running Mote");
+        .build(tauri::generate_context!())
+        .expect("error while building Mote")
+        .run(|app_handle, event| {
+            if let tauri::RunEvent::Exit = event {
+                // Flush MQTT DISCONNECTs and join SQLite writers before the process exits.
+                app_handle.state::<AppState>().shutdown_blocking();
+            }
+        });
 }

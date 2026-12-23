@@ -33,22 +33,24 @@ All numbers below were **measured empirically** on Ubuntu 24.04 LTS (`x86_64`) u
 | **Real TCP Flood (Mosquitto 2.0.18)** | Chat UI lags under burst | **`10,000 msg/s`** sustained (`0` lost, `12.2 MB` Rust engine RSS); peak **`145,337 msg/s`** QoS 0 / **`70,584 msg/s`** QoS 1 | Pause op **`100–471 µs`**, Resume **`0.3–1.8 ms`** (`1k msg/s` ≈ `27%` of 1 core w/ 60 Hz JSON) |
 | **Security Posture** | `nodeIntegration: true` + `vm2` + SUID `chrome-sandbox` | **Stripped PIE + Full RELRO + NX**, zero Node/`vm2`/SUID, GNOME Keyring, Tauri v2 ACL | Hardened native boundary |
 
-### Honest v0.1.0 Limitations (No Overclaims)
+### Honest Limitations (No Overclaims)
 - **RAM floor on Linux:** Because Tauri v2 uses system `WebKitGTK 4.1`, full multi-process idle RAM on Ubuntu 24.04 is **`~204 MiB` PSS** (mostly `WebKitWebProcess` at `117 MiB`), NOT `< 50 MiB`. It is still less than half of MQTTX's `457–522 MiB` PSS.
-- **Filtering scope:** `mote-core::filter` is unit-tested in Rust, while live UI filtering currently runs client-side over the 120-char topic preview and 200-msg stream tail (pushing `set_filter` into Rust IPC is next).
-- **Opt-in History DB:** `HistoryDb` writes & prunes cleanly in SQLite WAL mode, while the UI history-query browser over older disk rows is planned for v0.2.
-- **MQTT v5.0:** Inbound v5 properties (`Content-Type`, `Response-Topic`, `Message-Expiry`, `Correlation-Data`, `User-Properties`) and `no_local` are verified against Mosquitto 2.0.18; outbound v5 publish properties and LWT UI editor are planned for v0.2.
+- **MQTT v5.0 & LWT:** Inbound v5 properties (`Content-Type`, `Response-Topic`, `Message-Expiry`, `Correlation-Data`, `User-Properties`) and `no_local` are verified against Mosquitto 2.0.18; outbound v5 publish properties and a dedicated LWT UI editor are still on the roadmap.
+- **Platform CI:** Official CI packaging & clean-install benchmarks currently cover Ubuntu 24.04 (`amd64`). Windows and macOS are not yet CI-verified.
+
+Reproducible benchmark scripts, Mosquitto config, and raw CSV data live in [`benchmarks/`](benchmarks/README.md). See also [`docs/audit-baseline.md`](docs/audit-baseline.md), [`docs/threat-model.md`](docs/threat-model.md), and [`CHANGELOG.md`](CHANGELOG.md).
 
 ---
 
 ## Key Features
 
 - **Dual View — Live Topic Tree & Timeline Stream:** Switch seamlessly between a hierarchical **Topic Tree** (`Ctrl+1`) with live `msg/s` EMA rates, subtle 400 ms emerald update dots, and retained badges, or a chronological **Timeline Stream** (`Ctrl+2`) showing inbound/outbound ordering. Protected against rogue UUID topic storms via a 10,000-node cap, 2,000-sibling `<overflow>` bucketing, and stale non-retained LRU eviction.
-- **Full-Width Smart Inspector (`Payload` · `Diff` · `Chart` · `Hex`):**
+- **Full-Width Smart Inspector (`Payload` · `Diff` · `Chart` · `Hex` · `History`):**
   - **Payload:** Auto-detects JSON (syntax-highlighted, pretty-printed), UTF-8 text, and binary payloads (auto-routing NUL/non-UTF-8 frames straight to Hex without parser errors).
   - **Diff:** Structural JSON diff against the previous message on the same topic, complete with inline numeric deltas (e.g., `+0.4`, `+23.5`).
   - **Chart:** Zero-config full-width SVG sparkline over the last 60 numeric samples with live `min` / `avg` / `max` / `latest` stats.
   - **Hex:** Byte-level Hex + ASCII dump for binary telemetry, Protobuf/CBOR frames, or trailing control characters.
+  - **History:** Paginated opt-in SQLite WAL history browser (filter by topic, decoded `zstd` payload text, QoS, and time range) with Privacy-aware JSONL export.
 - **1-Click Replay & Publish Presets with Safe Macros:** Press `Ctrl+R` (`Resend`) on any message to load its topic, QoS, retain flag, and payload (UTF-8 or Hex) directly into the collapsible Quick Publish bar. Save reusable per-broker presets with pure-Rust template macros (zero `eval`):
   - `{{now}}` / `{{iso_now}}` — RFC 3339 UTC timestamp
   - `{{timestamp}}` — Unix epoch milliseconds

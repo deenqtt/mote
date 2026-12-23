@@ -9,13 +9,16 @@
     UiFrame
   } from './lib/types';
   import * as bridge from './lib/bridge';
-  import { base64ToBytes, bytesToHex, tryParseJson } from './lib/format';
+  import { base64ToBytes, bytesToHex, tryParseJson, validateFilterQuery } from './lib/format';
   import Sidebar from './components/Sidebar.svelte';
   import Inspector from './components/Inspector.svelte';
   import PublishBar from './components/PublishBar.svelte';
+  import Onboarding from './components/Onboarding.svelte';
   import CommandPalette from './components/CommandPalette.svelte';
   import Modals, { type ProdConfirmPayload } from './components/Modals.svelte';
 
+  let initialized = $state(false);
+  let connectingLocal = $state(false);
   let brokers = $state<BrokerConfig[]>([]);
   let activeBrokerId = $state<string | null>(null);
   let frame = $state<UiFrame | null>(null);
@@ -33,6 +36,8 @@
   let sidebarHidden = $state(false);
   let middleMode = $state<'tree' | 'stream'>('tree');
   let filterQuery = $state('');
+  let syncedFilterQuery = $state('');
+  let filterError = $state<string | null>(null);
   let selectedTopic = $state<string | null>(null);
   let clearedStreamBeforeTs = $state(0);
   let nowMs = $state(Date.now());
@@ -72,6 +77,7 @@
 
   let unsubFrames: (() => void) | null = null;
   let toastSeq = 0;
+  let filterSyncSeq = 0;
 
   const activeBroker = $derived(brokers.find((b) => b.id === activeBrokerId) ?? brokers[0] ?? null);
   const theme = $derived<'dark' | 'light'>(settings.theme === 'light' ? 'light' : 'dark');
@@ -89,6 +95,40 @@
 
   $effect(() => {
     document.documentElement.setAttribute('data-theme', theme);
+  });
+
+  // Sync instant filter query to backend (120ms debounce) & surface invalid regex/JSONPath cleanly
+  $effect(() => {
+    const brokerId = activeBrokerId;
+    const q = filterQuery;
+    const localErr = validateFilterQuery(q);
+    if (!q.trim()) {
+      filterError = null;
+    } else if (localErr) {
+      filterError = localErr;
+    } else {
+      filterError = null;
+    }
+
+    if (!brokerId) return;
+    const mySeq = ++filterSyncSeq;
+    const timer = setTimeout(() => {
+      void (async () => {
+        try {
+          await bridge.setFilter(brokerId, q);
+          if (mySeq === filterSyncSeq) {
+            filterError = null;
+            syncedFilterQuery = q.trim();
+          }
+        } catch (err) {
+          if (mySeq === filterSyncSeq) {
+            filterError = String(err).replace(/^Error:\s*/, '');
+          }
+        }
+      })();
+    }, 120);
+
+    return () => clearTimeout(timer);
   });
 
   async function persistSettings(patch: Partial<AppSettings>) {
@@ -123,6 +163,7 @@
     activeBrokerId = brokerId;
     selectedTopic = null;
     frame = null;
+    syncedFilterQuery = '';
     clearedStreamBeforeTs = 0;
     await persistSettings({ activeBrokerId: brokerId });
     presets = await bridge.listPresets(brokerId);
@@ -147,6 +188,78 @@
       }
     } catch (err) {
       showToast(`Connection failed: ${String(err)}`);
+    }
+  }
+
+  async function handleReconnect(broker: BrokerConfig) {
+    try {
+      await bridge.connectBroker(broker.id);
+      showToast(`Reconnecting to ${broker.name}...`);
+    } catch (err) {
+      showToast(`Reconnect failed: ${String(err)}`);
+    }
+  }
+
+  async function handleEnableHistory() {
+    if (!activeBroker) return;
+    try {
+      const updated: BrokerConfig = { ...activeBroker, persistHistory: true };
+      await bridge.saveBroker(updated, null);
+      brokers = await bridge.listBrokers();
+      showToast(`SQLite history enabled for ${activeBroker.name}`);
+    } catch (err) {
+      showToast(`Could not enable history: ${String(err)}`);
+    }
+  }
+
+  async function handleConnectLocalBroker() {
+    if (connectingLocal) return;
+    connectingLocal = true;
+    try {
+      const id = `local-${Date.now()}`;
+      const cfg: BrokerConfig = {
+        id,
+        name: 'Local Mosquitto',
+        scheme: 'mqtt',
+        host: 'localhost',
+        port: 1883,
+        wsPath: null,
+        clientId: `mote-local-${id.slice(-4)}`,
+        username: null,
+        secretRef: null,
+        mqttVersion: '5.0',
+        keepAliveSecs: 60,
+        cleanSession: true,
+        env: 'dev',
+        readOnly: false,
+        allowInsecureTls: false,
+        caCertPath: null,
+        clientCertPath: null,
+        clientKeyPath: null,
+        pinnedCertSha256: null,
+        persistHistory: false,
+        will: null,
+        subscriptions: [
+          {
+            id: `sub-${id}-0`,
+            topic: '#',
+            qos: 0,
+            noLocal: false,
+            retainAsPublished: false,
+            retainHandling: 0,
+            enabled: true
+          }
+        ]
+      };
+      const saved = await bridge.saveBroker(cfg, null);
+      brokers = await bridge.listBrokers();
+      await switchBroker(saved.id);
+      await bridge.connectBroker(saved.id);
+      showToast('Connecting to Local Mosquitto (localhost:1883)...');
+    } catch (err) {
+      showToast(`Local connect failed: ${String(err)}`);
+    } finally {
+      connectingLocal = false;
     }
   }
 
@@ -270,27 +383,29 @@
       return;
     }
 
-    const runClear = async (confirmProd: boolean) => {
+    const broker = activeBroker;
+    const isProd = broker.env === 'prod';
+    const runClear = async () => {
       try {
-        await bridge.clearRetained(activeBroker.id, topic, confirmProd);
+        await bridge.clearRetained(broker.id, topic, true);
         showToast(`Cleared retained on ${topic}`);
       } catch (err) {
         showToast(`Clear retained failed: ${String(err)}`);
       }
     };
 
-    if (activeBroker.env === 'prod') {
-      prodConfirm = {
-        title: 'Clear Retained on Production',
-        warnBody: `This will permanently clear the retained message on ${activeBroker.name} (PROD).`,
-        previewText: `Broker: ${activeBroker.name}\nTopic:  ${topic}\nAction: Publish empty retained payload (QoS 1)`,
-        confirmLabel: 'Clear Retained',
-        onConfirm: () => runClear(true)
-      };
-      return;
-    }
-
-    void runClear(false);
+    // ALWAYS confirm before clearing a retained message (strict backend guard requires confirmProd: true)
+    prodConfirm = {
+      title: isProd ? 'Clear Retained on Production' : 'Clear Retained Message',
+      warnTitle: isProd ? 'Production broker guard' : 'Confirm retained clear',
+      warnBody: isProd
+        ? `This will permanently remove the retained message on ${broker.name} (PROD) for all subscribers.`
+        : `This will publish an empty retained payload (QoS 1) on ${broker.name} to remove the retained message.`,
+      previewText: `Broker: ${broker.name} (${broker.env.toUpperCase()})\nTopic:  ${topic}\nAction: Publish empty retained payload (QoS 1)`,
+      confirmLabel: isProd ? 'Clear Retained on PROD' : 'Clear Retained',
+      isProd,
+      onConfirm: runClear
+    };
   }
 
   function handleResend(msg: MessageRecord) {
@@ -540,6 +655,8 @@
         }
       } catch (err) {
         showToast(`Startup error: ${String(err)}`);
+      } finally {
+        initialized = true;
       }
     })();
 
@@ -563,12 +680,15 @@
     {selectedTopic}
     {middleMode}
     {filterQuery}
+    {filterError}
+    filterSynced={syncedFilterQuery === filterQuery.trim()}
     privacyMode={settings.privacyMode}
     {theme}
     {nowMs}
     bind:filterInputRef
     onSelectBroker={switchBroker}
     onToggleConnection={handleToggleConnection}
+    onReconnect={handleReconnect}
     onOpenNewBroker={() => {
       editingBroker = null;
       brokerModalOpen = true;
@@ -601,40 +721,55 @@
   />
 
   <main class="main">
-    <Inspector
-      inspector={frame?.inspector ?? null}
-      privacyMode={settings.privacyMode}
-      {nowMs}
-      onResend={handleResend}
-      onClearRetained={handleClearRetained}
-      onToggleComposer={() => (composerCollapsed = !composerCollapsed)}
-      onOpenCommandPalette={() => (cmdOpen = true)}
-      onToast={showToast}
-    />
+    {#if initialized && brokers.length === 0}
+      <Onboarding
+        {connectingLocal}
+        onConnectLocal={handleConnectLocalBroker}
+        onAddCustomBroker={() => {
+          editingBroker = null;
+          brokerModalOpen = true;
+        }}
+        onImportMqttx={() => (importModalOpen = true)}
+      />
+    {:else}
+      <Inspector
+        inspector={frame?.inspector ?? null}
+        {activeBroker}
+        stats={frame?.stats ?? null}
+        privacyMode={settings.privacyMode}
+        {nowMs}
+        onResend={handleResend}
+        onClearRetained={handleClearRetained}
+        onToggleComposer={() => (composerCollapsed = !composerCollapsed)}
+        onOpenCommandPalette={() => (cmdOpen = true)}
+        onEnableHistory={handleEnableHistory}
+        onToast={showToast}
+      />
 
-    <PublishBar
-      {activeBroker}
-      {presets}
-      collapsed={composerCollapsed}
-      topic={pubTopic}
-      payload={pubPayload}
-      qos={pubQos}
-      retain={pubRetain}
-      hexMode={pubHexMode}
-      seqPreview={pubSeqPreview}
-      bind:textareaRef={pubTextareaRef}
-      onToggleCollapsed={() => (composerCollapsed = !composerCollapsed)}
-      onTopicChange={(v) => (pubTopic = v)}
-      onPayloadChange={(v) => (pubPayload = v)}
-      onQosChange={(v) => (pubQos = v)}
-      onRetainChange={(v) => (pubRetain = v)}
-      onHexModeChange={(v) => (pubHexMode = v)}
-      onPublish={() => triggerPublish()}
-      onLoadPreset={(p) => handleLoadPreset(p, false)}
-      onSavePreset={handleSavePreset}
-      onDeletePreset={handleDeletePreset}
-      onToast={showToast}
-    />
+      <PublishBar
+        {activeBroker}
+        {presets}
+        collapsed={composerCollapsed}
+        topic={pubTopic}
+        payload={pubPayload}
+        qos={pubQos}
+        retain={pubRetain}
+        hexMode={pubHexMode}
+        seqPreview={pubSeqPreview}
+        bind:textareaRef={pubTextareaRef}
+        onToggleCollapsed={() => (composerCollapsed = !composerCollapsed)}
+        onTopicChange={(v) => (pubTopic = v)}
+        onPayloadChange={(v) => (pubPayload = v)}
+        onQosChange={(v) => (pubQos = v)}
+        onRetainChange={(v) => (pubRetain = v)}
+        onHexModeChange={(v) => (pubHexMode = v)}
+        onPublish={() => triggerPublish()}
+        onLoadPreset={(p) => handleLoadPreset(p, false)}
+        onSavePreset={handleSavePreset}
+        onDeletePreset={handleDeletePreset}
+        onToast={showToast}
+      />
+    {/if}
   </main>
 </div>
 
@@ -678,6 +813,7 @@
   {activeBroker}
   {importModalOpen}
   {prodConfirm}
+  keyringEphemeral={Boolean(frame?.stats.keyringEphemeral)}
   onCloseBrokerModal={() => {
     brokerModalOpen = false;
     editingBroker = null;

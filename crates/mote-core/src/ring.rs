@@ -67,14 +67,10 @@ impl MessageRing {
 
         let msg_bytes = record_byte_weight(&record);
 
-        // If a single record exceeds the entire byte budget, evict existing entries and do not
-        // break the `current_bytes <= max_bytes` invariant.
+        // A single record larger than the whole byte budget can never fit: reject only that
+        // record (counted as evicted) and keep every existing valid entry untouched.
         if msg_bytes > self.max_bytes {
-            self.evicted_count = self
-                .evicted_count
-                .saturating_add(self.entries.len() as u64 + 1);
-            self.entries.clear();
-            self.current_bytes = 0;
+            self.evicted_count = self.evicted_count.saturating_add(1);
             return;
         }
 
@@ -279,6 +275,23 @@ mod tests {
         assert_eq!(ring.bytes(), 80);
         let ids: Vec<u64> = ring.visible_tail(10).into_iter().map(|m| m.id).collect();
         assert_eq!(ids, vec![4, 5]);
+    }
+
+    #[test]
+    fn oversized_single_message_does_not_wipe_existing_ring() {
+        let mut ring = MessageRing::new(100, 100);
+        ring.push(make_msg(1, "a", 30));
+        ring.push(make_msg(2, "a", 30));
+        assert_eq!(ring.evicted_count(), 0);
+
+        ring.push(make_msg(3, "a", 500));
+
+        assert_eq!(ring.len(), 2);
+        assert_eq!(ring.bytes(), 60);
+        assert_eq!(ring.evicted_count(), 1);
+        assert_eq!(ring.total_received(), 3);
+        let ids: Vec<u64> = ring.visible_tail(10).into_iter().map(|m| m.id).collect();
+        assert_eq!(ids, vec![1, 2]);
     }
 
     #[test]

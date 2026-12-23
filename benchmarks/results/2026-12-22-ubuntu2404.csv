@@ -1,0 +1,80 @@
+date,host_os,category,target,scenario,trial,metric,value,unit,notes
+2026-12-22,ubuntu-24.04.4-x86_64,footprint,mote-0.1.0,deb_package,1,deb_size_bytes,3802962,bytes,3.63 MiB CI-built Mote_0.1.0_amd64.deb
+2026-12-22,ubuntu-24.04.4-x86_64,footprint,mote-0.1.0,unpacked_tree,1,unpacked_size_bytes,8511888,bytes,8.12 MiB unpacked; dynamically links system libwebkit2gtk-4.1 (~122 MiB on Ubuntu GNOME)
+2026-12-22,ubuntu-24.04.4-x86_64,footprint,mote-0.1.0,main_binary,1,binary_size_bytes,8284792,bytes,7.90 MiB stripped PIE ELF with Full RELRO and NX
+2026-12-22,ubuntu-24.04.4-x86_64,footprint,mote-0.1.0,frontend_bundle,1,gzip_bundle_bytes,52224,bytes,51.0 KiB gzipped (JS 46.8 KiB + CSS 4.2 KiB) at commit 85268a2
+2026-12-22,ubuntu-24.04.4-x86_64,footprint,mqttx-1.13.0,unpacked_tree,1,unpacked_size_bytes,359989556,bytes,343.31 MiB (/opt/MQTTX Installed-Size 351627 kB)
+2026-12-22,ubuntu-24.04.4-x86_64,footprint,mqttx-1.13.0,main_binary,1,binary_size_bytes,199855320,bytes,190.60 MiB Electron binary (+ 60.16 MiB app.asar + SUID chrome-sandbox)
+2026-12-22,ubuntu-24.04.4-x86_64,runtime_xvfb,mote-0.1.0,xvfb_cold_start,1,startup_window_map_s,0.221,seconds,X11 window mapped via xwininfo on Xvfb :99
+2026-12-22,ubuntu-24.04.4-x86_64,runtime_xvfb,mote-0.1.0,xvfb_cold_start,2,startup_window_map_s,0.166,seconds,median across 3 trials
+2026-12-22,ubuntu-24.04.4-x86_64,runtime_xvfb,mote-0.1.0,xvfb_cold_start,3,startup_window_map_s,0.163,seconds,min across 3 trials
+2026-12-22,ubuntu-24.04.4-x86_64,runtime_xvfb,mote-0.1.0,xvfb_idle_t5s,1,total_pss_kib,208247,KiB,3 procs (mote 73852 + WebKitNetworkProcess 14737 + WebKitWebProcess 119658)
+2026-12-22,ubuntu-24.04.4-x86_64,runtime_xvfb,mote-0.1.0,xvfb_idle_t5s,2,total_pss_kib,208846,KiB,3 procs; median 204.0 MiB PSS
+2026-12-22,ubuntu-24.04.4-x86_64,runtime_xvfb,mote-0.1.0,xvfb_idle_t5s,3,total_pss_kib,210291,KiB,3 procs; 205.4 MiB PSS
+2026-12-22,ubuntu-24.04.4-x86_64,runtime_xvfb,mote-0.1.0,xvfb_idle_t5s,1,total_rss_kib,425832,KiB,3 procs; 415.9 MiB RSS
+2026-12-22,ubuntu-24.04.4-x86_64,runtime_xvfb,mote-0.1.0,xvfb_idle_t5s,2,total_rss_kib,426060,KiB,3 procs; median 416.1 MiB RSS
+2026-12-22,ubuntu-24.04.4-x86_64,runtime_xvfb,mote-0.1.0,xvfb_idle_t5s,3,total_rss_kib,427768,KiB,3 procs; 417.7 MiB RSS
+2026-12-22,ubuntu-24.04.4-x86_64,runtime_xvfb,mote-0.1.0,xvfb_idle_t20s,1,total_pss_kib,207851,KiB,3 procs; 203.0 MiB PSS; alive=true
+2026-12-22,ubuntu-24.04.4-x86_64,runtime_xvfb,mote-0.1.0,xvfb_idle_t20s,2,total_pss_kib,208470,KiB,3 procs; median 203.6 MiB PSS; alive=true
+2026-12-22,ubuntu-24.04.4-x86_64,runtime_xvfb,mote-0.1.0,xvfb_idle_t20s,3,total_pss_kib,209806,KiB,3 procs; 204.9 MiB PSS; alive=true
+2026-12-22,ubuntu-24.04.4-x86_64,runtime_xvfb,mote-0.1.0,xvfb_idle_t20s,1,total_rss_kib,425624,KiB,3 procs; 415.6 MiB RSS
+2026-12-22,ubuntu-24.04.4-x86_64,runtime_xvfb,mote-0.1.0,xvfb_idle_t20s,2,total_rss_kib,425872,KiB,3 procs; median 415.9 MiB RSS
+2026-12-22,ubuntu-24.04.4-x86_64,runtime_xvfb,mote-0.1.0,xvfb_idle_t20s,3,total_rss_kib,427476,KiB,3 procs; 417.5 MiB RSS
+2026-12-22,ubuntu-24.04.4-x86_64,runtime_xvfb,mqttx-1.13.0,xvfb_cold_start_x11,1,startup_window_map_s,1.390,seconds,--ozone-platform=x11
+2026-12-22,ubuntu-24.04.4-x86_64,runtime_xvfb,mqttx-1.13.0,xvfb_cold_start_x11,2,startup_window_map_s,1.170,seconds,--ozone-platform=x11 (min)
+2026-12-22,ubuntu-24.04.4-x86_64,runtime_xvfb,mqttx-1.13.0,xvfb_cold_start_x11,3,startup_window_map_s,1.385,seconds,--ozone-platform=x11 (median)
+2026-12-22,ubuntu-24.04.4-x86_64,runtime_xvfb,mqttx-1.13.0,xvfb_idle_t5s_x11,1,total_pss_kib,534659,KiB,7 procs (includes first-run Release Note popup renderer)
+2026-12-22,ubuntu-24.04.4-x86_64,runtime_xvfb,mqttx-1.13.0,xvfb_idle_t5s_x11,2,total_pss_kib,467685,KiB,6 procs (single-window; 456.7 MiB PSS)
+2026-12-22,ubuntu-24.04.4-x86_64,runtime_xvfb,mqttx-1.13.0,xvfb_idle_t5s_x11,3,total_pss_kib,534217,KiB,7 procs (median 521.7 MiB PSS)
+2026-12-22,ubuntu-24.04.4-x86_64,runtime_xvfb,mqttx-1.13.0,xvfb_idle_t5s_x11,1,total_rss_kib,1090460,KiB,7 procs; 1064.9 MiB RSS
+2026-12-22,ubuntu-24.04.4-x86_64,runtime_xvfb,mqttx-1.13.0,xvfb_idle_t5s_x11,2,total_rss_kib,889872,KiB,6 procs; 869.0 MiB RSS
+2026-12-22,ubuntu-24.04.4-x86_64,runtime_xvfb,mqttx-1.13.0,xvfb_idle_t5s_x11,3,total_rss_kib,1089492,KiB,7 procs; median 1064.0 MiB RSS
+2026-12-22,ubuntu-24.04.4-x86_64,runtime_xvfb,mqttx-1.13.0,xvfb_idle_t20s_x11,1,total_pss_kib,533941,KiB,7 procs; 521.4 MiB PSS
+2026-12-22,ubuntu-24.04.4-x86_64,runtime_xvfb,mqttx-1.13.0,xvfb_idle_t20s_x11,2,total_pss_kib,471152,KiB,6 procs; 460.1 MiB PSS
+2026-12-22,ubuntu-24.04.4-x86_64,runtime_xvfb,mqttx-1.13.0,xvfb_idle_t20s_x11,3,total_pss_kib,533574,KiB,7 procs; median 521.1 MiB PSS
+2026-12-22,ubuntu-24.04.4-x86_64,runtime_xvfb,mqttx-1.13.0,xvfb_idle_t20s_x11,1,total_rss_kib,1090656,KiB,7 procs; 1065.1 MiB RSS
+2026-12-22,ubuntu-24.04.4-x86_64,runtime_xvfb,mqttx-1.13.0,xvfb_idle_t20s_x11,2,total_rss_kib,893392,KiB,6 procs; 872.5 MiB RSS
+2026-12-22,ubuntu-24.04.4-x86_64,runtime_xvfb,mqttx-1.13.0,xvfb_idle_t20s_x11,3,total_rss_kib,1089412,KiB,7 procs; median 1063.9 MiB RSS
+2026-12-22,ubuntu-24.04.4-x86_64,runtime_xvfb,mqttx-1.13.0-disable-gpu,xvfb_cold_start_x11,1,startup_window_map_s,1.338,seconds,--ozone-platform=x11 --disable-gpu
+2026-12-22,ubuntu-24.04.4-x86_64,runtime_xvfb,mqttx-1.13.0-disable-gpu,xvfb_cold_start_x11,2,startup_window_map_s,1.616,seconds,--ozone-platform=x11 --disable-gpu
+2026-12-22,ubuntu-24.04.4-x86_64,runtime_xvfb,mqttx-1.13.0-disable-gpu,xvfb_cold_start_x11,3,startup_window_map_s,1.439,seconds,--ozone-platform=x11 --disable-gpu (median)
+2026-12-22,ubuntu-24.04.4-x86_64,runtime_xvfb,mqttx-1.13.0-disable-gpu,xvfb_idle_t5s_x11,1,total_pss_kib,472208,KiB,6 procs; 461.1 MiB PSS
+2026-12-22,ubuntu-24.04.4-x86_64,runtime_xvfb,mqttx-1.13.0-disable-gpu,xvfb_idle_t5s_x11,2,total_pss_kib,536420,KiB,7 procs; 523.8 MiB PSS
+2026-12-22,ubuntu-24.04.4-x86_64,runtime_xvfb,mqttx-1.13.0-disable-gpu,xvfb_idle_t5s_x11,3,total_pss_kib,479108,KiB,6 procs; median 467.9 MiB PSS
+2026-12-22,ubuntu-24.04.4-x86_64,runtime_xvfb,mqttx-1.13.0-disable-gpu,xvfb_idle_t5s_x11,1,total_rss_kib,893084,KiB,6 procs; 872.2 MiB RSS
+2026-12-22,ubuntu-24.04.4-x86_64,runtime_xvfb,mqttx-1.13.0-disable-gpu,xvfb_idle_t5s_x11,2,total_rss_kib,1091700,KiB,7 procs; 1066.1 MiB RSS
+2026-12-22,ubuntu-24.04.4-x86_64,runtime_xvfb,mqttx-1.13.0-disable-gpu,xvfb_idle_t5s_x11,3,total_rss_kib,906652,KiB,6 procs; median 885.4 MiB RSS
+2026-12-22,ubuntu-24.04.4-x86_64,runtime_xvfb,mqttx-1.13.0-disable-gpu,xvfb_idle_t20s_x11,1,total_pss_kib,470836,KiB,6 procs; 459.8 MiB PSS
+2026-12-22,ubuntu-24.04.4-x86_64,runtime_xvfb,mqttx-1.13.0-disable-gpu,xvfb_idle_t20s_x11,2,total_pss_kib,535105,KiB,7 procs; 522.6 MiB PSS
+2026-12-22,ubuntu-24.04.4-x86_64,runtime_xvfb,mqttx-1.13.0-disable-gpu,xvfb_idle_t20s_x11,3,total_pss_kib,471115,KiB,6 procs; median 460.1 MiB PSS
+2026-12-22,ubuntu-24.04.4-x86_64,mqtt_tcp_flood,mote-core-0.1.0,v311_qos0_1000mps_10k,1,throughput_msg_s,1000,msg/s,10000/10000 received (0 dropped); 411 topics ~300B JSON; 60Hz UiFrame JSON enabled
+2026-12-22,ubuntu-24.04.4-x86_64,mqtt_tcp_flood,mote-core-0.1.0,v311_qos0_1000mps_10k,1,cpu_pct_1core,27.0,percent,3.11s utime+stime over 10k msgs (311 us/msg)
+2026-12-22,ubuntu-24.04.4-x86_64,mqtt_tcp_flood,mote-core-0.1.0,v311_qos0_1000mps_10k,1,peak_rss_kib,9876,KiB,9.64 MB VmHWM (pure Rust engine without WebKitGTK); ring=2000 msgs/0.57 MB
+2026-12-22,ubuntu-24.04.4-x86_64,mqtt_tcp_flood,mote-core-0.1.0,v311_qos0_1000mps_10k,1,e2e_latency_p50_ms,0.63,ms,p99=4.16 ms; 60Hz frame build+JSON mean=2.80 ms max=5.08 ms
+2026-12-22,ubuntu-24.04.4-x86_64,mqtt_tcp_flood,mote-core-0.1.0,v311_qos0_10000mps_100k,1,throughput_msg_s,9968,msg/s,100000/100000 received (0 dropped); 60Hz UiFrame JSON enabled
+2026-12-22,ubuntu-24.04.4-x86_64,mqtt_tcp_flood,mote-core-0.1.0,v311_qos0_10000mps_100k,1,cpu_pct_1core,30.9,percent,3.56s utime+stime (35.6 us/msg); peak VmHWM=12472 KiB (12.18 MB)
+2026-12-22,ubuntu-24.04.4-x86_64,mqtt_tcp_flood,mote-core-0.1.0,v311_qos0_10000mps_100k,1,e2e_latency_p50_ms,13.38,ms,p99=32.12 ms; 60Hz frame mean=2.13 ms max=4.62 ms
+2026-12-22,ubuntu-24.04.4-x86_64,mqtt_tcp_flood,mote-core-0.1.0,v311_qos0_10000mps_nof,1,throughput_msg_s,9926,msg/s,100000/100000 received (0 dropped); 60Hz UiFrame disabled; 21.0% of 1 core; 10760 KiB VmHWM
+2026-12-22,ubuntu-24.04.4-x86_64,mqtt_tcp_flood,mote-core-0.1.0,v311_qos1_10000mps_100k,1,throughput_msg_s,10000,msg/s,100000/100000 received (0 dropped); 51.0% of 1 core; 12456 KiB VmHWM; p50=0.63 ms p99=3.51 ms
+2026-12-22,ubuntu-24.04.4-x86_64,mqtt_tcp_flood,mote-core-0.1.0,v50_qos0_10000mps_100k,1,throughput_msg_s,9968,msg/s,100000/100000 received (0 dropped); 36.9% of 1 core; 26360 KiB VmHWM (25.74 MB); p50=13.28 ms p99=31.64 ms
+2026-12-22,ubuntu-24.04.4-x86_64,mqtt_tcp_flood,mote-core-0.1.0,v50_qos1_10000mps_100k,1,throughput_msg_s,10001,msg/s,100000/100000 received (0 dropped); 55.9% of 1 core; 26332 KiB VmHWM (25.71 MB); p50=0.67 ms p99=3.61 ms
+2026-12-22,ubuntu-24.04.4-x86_64,mqtt_tcp_flood,mote-core-0.1.0,v311_qos0_unthrottled_200k,1,throughput_msg_s,145337,msg/s,200000/200000 received (0 dropped); 89.0% of 1 core; 17984 KiB VmHWM (17.56 MB); p50=178.7 ms p99=233.1 ms
+2026-12-22,ubuntu-24.04.4-x86_64,mqtt_tcp_flood,mote-core-0.1.0,v311_qos1_unthrottled_200k,1,throughput_msg_s,70584,msg/s,200000/200000 received (0 dropped); 113.3% of 1 core; 14696 KiB VmHWM (14.35 MB); p50=269.2 ms p99=358.6 ms
+2026-12-22,ubuntu-24.04.4-x86_64,pause_resume,mote-core-0.1.0,v311_qos0_1000mps,1,pause_op_us,471,us,resume_op=293 us; 1012 msgs buffered during 1s pause; frozen head invariant
+2026-12-22,ubuntu-24.04.4-x86_64,pause_resume,mote-core-0.1.0,v311_qos0_10000mps,1,pause_op_us,146,us,resume_op=1800 us; 10148 msgs buffered during 1s pause; frozen head invariant
+2026-12-22,ubuntu-24.04.4-x86_64,pause_resume,mote-core-0.1.0,v311_qos1_10000mps,1,pause_op_us,429,us,resume_op=898 us; 10119 msgs buffered during 1s pause; frozen head invariant
+2026-12-22,ubuntu-24.04.4-x86_64,pause_resume,mote-core-0.1.0,v50_qos1_10000mps,1,pause_op_us,242,us,resume_op=1840 us; 10115 msgs buffered during 1s pause; frozen head invariant
+2026-12-22,ubuntu-24.04.4-x86_64,pause_resume,mote-core-0.1.0,v311_qos0_145kmps_max,1,pause_op_us,100,us,resume_op=879 us; 100000 msgs buffered during 1s pause; frozen head invariant
+2026-12-22,ubuntu-24.04.4-x86_64,topic_storm_15k,mote-core-0.1.0,direct_single_parent_uuid,1,throughput_msg_s,716522,msg/s,15000/15000 ingested in 20.9 ms; node_count=4002 (cap 10000); storm/<overflow>=13000 msgs
+2026-12-22,ubuntu-24.04.4-x86_64,topic_storm_15k,mote-core-0.1.0,direct_multi_parent_uuid,1,throughput_msg_s,203445,msg/s,15000/15000 ingested in 73.7 ms; node_count=9999 via LRU eviction; inline_bytes=1.43 MB
+2026-12-22,ubuntu-24.04.4-x86_64,topic_storm_15k,mote-core-0.1.0,real_tcp_single_parent_uuid,1,dropped_inbound_msgs,4438,messages,v0.1.0 baseline bug: 10562/15000 received; event_tx try_send overflowed under 9.57 ms 60Hz tree JSON serialization
+2026-12-22,ubuntu-24.04.4-x86_64,topic_storm_15k,mote-core-0.1.0,real_tcp_multi_parent_uuid,1,dropped_inbound_msgs,8036,messages,v0.1.0 baseline bug: 6964/15000 received; event_tx try_send overflowed under 24.2 ms mean (32.4 ms max) 60Hz tree JSON serialization
+2026-12-22,ubuntu-24.04.4-x86_64,storage,mote-storage-0.1.0,default_in_memory,1,disk_write_bytes,0,bytes,/proc/self/io write_bytes delta = 0 B after 2000 inserts into HistoryDb::open_in_memory()
+2026-12-22,ubuntu-24.04.4-x86_64,storage,mote-storage-0.1.0,sqlite_wal_100k_insert,1,insert_throughput_rows_s,42655,rows/s,100000 rows (235.68 MB raw JSON; 96909 zstd-compressed) in 2.34 s; 500-row batch p50=9.72 ms p99=27.48 ms
+2026-12-22,ubuntu-24.04.4-x86_64,storage,mote-storage-0.1.0,sqlite_wal_100k_insert,1,on_disk_total_bytes,110572952,bytes,105.45 MiB total (.sqlite 105410560 B + -wal 5162392 B); 2.24x smaller than raw JSON
+2026-12-22,ubuntu-24.04.4-x86_64,storage,mote-storage-0.1.0,sqlite_query_topic_limit1,1,query_latency_p50_us,11,us,p99=15 us max=90 us; indexed via idx_messages_conn_topic_ts
+2026-12-22,ubuntu-24.04.4-x86_64,storage,mote-storage-0.1.0,sqlite_query_topic_limit100,1,query_latency_p50_us,716,us,p99=864 us max=977 us; indexed via idx_messages_conn_topic_ts
+2026-12-22,ubuntu-24.04.4-x86_64,storage,mote-storage-0.1.0,sqlite_query_topic_limit500,1,query_latency_p50_us,3780,us,p99=6510 us max=9870 us; indexed via idx_messages_conn_topic_ts
+2026-12-22,ubuntu-24.04.4-x86_64,storage,mote-storage-0.1.0,sqlite_query_recent_limit200,1,query_latency_p50_us,1370,us,p99=1650 us max=2230 us; indexed via idx_messages_conn_ts
+2026-12-22,ubuntu-24.04.4-x86_64,storage,mote-storage-0.1.0,sqlite_prune_95k_of_100k_v010_bug,1,freelist_pages_unreclaimed,24799,pages,v0.1.0 commit 85268a2 bug (fixed in 7a5bb32): total grew 105.45 MB -> 118.05 MB before incremental_vacuum drain + TRUNCATE fix
+2026-12-22,ubuntu-24.04.4-x86_64,import,mote-storage-0.1.0,mqttx_backup_json,1,parse_time_us,559,us,14/14 brokers + 57/57 subscriptions + 2 secrets extracted from real 45913 B backup

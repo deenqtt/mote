@@ -3,6 +3,8 @@ import type {
   AppSettings,
   BrokerConfig,
   ConnectionStatus,
+  HistoryPage,
+  HistoryQuery,
   MessageRecord,
   PayloadEncoding,
   PublishPreset,
@@ -18,10 +20,13 @@ import {
   bytesToBase64,
   bytesToHex,
   computeJsonDiff,
+  matchesFilter,
   mqttWildcardMatch,
+  buildHistoryJsonl,
   parseHexString,
   previewMacros,
-  tryParseJson
+  tryParseJson,
+  validateFilterQuery
 } from './format';
 
 export function isTauriRuntime(): boolean {
@@ -58,6 +63,7 @@ interface DemoBrokerState {
   stream: MessageRecord[];
   totalMessages: number;
   ringBytes: number;
+  filterQuery: string;
 }
 
 class DemoEngine {
@@ -208,7 +214,8 @@ class DemoEngine {
         topics: new Map(),
         stream: [],
         totalMessages: 0,
-        ringBytes: 0
+        ringBytes: 0,
+        filterQuery: ''
       });
     }
 
@@ -604,8 +611,13 @@ class DemoEngine {
 
     const root: MutableNode = { segment: '', fullTopic: '', entry: null, children: new Map() };
     const now = Date.now();
+    const activeFilter = st.filterQuery;
 
     for (const entry of st.topics.values()) {
+      const latest = entry.history[entry.history.length - 1];
+      if (activeFilter && latest && !matchesFilter(entry.topic, latest.payloadText, activeFilter)) {
+        continue;
+      }
       const segs = entry.topic.split('/');
       let node = root;
       let acc = '';
@@ -745,10 +757,18 @@ class DemoEngine {
         paused: st.paused,
         bufferedWhilePaused: st.bufferedWhilePaused,
         treeCapped: false,
-        ringBytes: st.ringBytes
+        ringBytes: st.ringBytes,
+        evictedCount: 0,
+        droppedInbound: 0,
+        historyDropped: 0,
+        historyError: null,
+        keyringEphemeral: false
       },
       tree: this.buildTree(st),
-      streamTail: st.stream.slice(0, 120),
+      streamTail: (st.filterQuery
+        ? st.stream.filter((m) => matchesFilter(m.topic, m.payloadText, st.filterQuery))
+        : st.stream
+      ).slice(0, 120),
       inspector: this.buildInspector(st)
     };
   }
@@ -812,7 +832,8 @@ class DemoEngine {
         topics: new Map(),
         stream: [],
         totalMessages: 0,
-        ringBytes: 0
+        ringBytes: 0,
+        filterQuery: ''
       });
       return saved;
     }
@@ -942,6 +963,9 @@ class DemoEngine {
   }
 
   clearRetained(brokerId: string, topic: string, confirmProd: boolean) {
+    if (!confirmProd) {
+      throw new Error('Explicit confirmation is required to clear a retained message');
+    }
     this.publishMessage({
       brokerId,
       topic,
@@ -1056,6 +1080,46 @@ class DemoEngine {
       imported.push(cfg);
     }
     return imported;
+  }
+
+  setFilter(brokerId: string, query: string) {
+    const st = this.brokers.get(brokerId);
+    if (!st) throw new Error('Broker not found');
+    const err = validateFilterQuery(query);
+    if (err) throw new Error(err);
+    st.filterQuery = query.trim();
+    this.emit(brokerId);
+  }
+
+  private historyRows(q: HistoryQuery): MessageRecord[] {
+    const st = this.brokers.get(q.brokerId);
+    if (!st || !st.config.persistHistory) return [];
+    const needleTopic = (q.topicContains ?? '').trim().toLowerCase();
+    const needlePayload = (q.payloadContains ?? '').trim().toLowerCase();
+    const rows: MessageRecord[] = [];
+    for (const entry of st.topics.values()) {
+      for (const m of entry.history) {
+        if (needleTopic && !m.topic.toLowerCase().includes(needleTopic)) continue;
+        if (needlePayload && !m.payloadText.toLowerCase().includes(needlePayload)) continue;
+        if (q.qos != null && m.qos !== q.qos) continue;
+        if (q.fromTsMs != null && m.tsMs < q.fromTsMs) continue;
+        if (q.toTsMs != null && m.tsMs > q.toTsMs) continue;
+        rows.push(m);
+      }
+    }
+    return rows.sort((a, b) => b.tsMs - a.tsMs || b.id - a.id);
+  }
+
+  queryHistory(q: HistoryQuery): HistoryPage {
+    const all = this.historyRows(q);
+    const offset = Math.max(0, q.offset ?? 0);
+    const limit = Math.max(1, Math.min(500, q.limit ?? 50));
+    const rows = all.slice(offset, offset + limit).map((m) => ({ ...m }));
+    return { rows, totalMatched: all.length, hasMore: offset + rows.length < all.length };
+  }
+
+  exportHistoryJsonl(q: HistoryQuery, maskSensitive: boolean): string {
+    return buildHistoryJsonl(this.historyRows(q), maskSensitive);
   }
 
   getSettings(): AppSettings {
@@ -1234,4 +1298,27 @@ export async function subscribeFrames(
   return () => {
     active = false;
   };
+}
+
+
+/** Apply the instant filter to the backend frame builder. Rejects with a clean message when invalid. */
+export async function setFilter(brokerId: string, query: string): Promise<void> {
+  if (!isTauriRuntime()) {
+    getDemo().setFilter(brokerId, query);
+    return;
+  }
+  return invoke<void>('set_filter', { brokerId, query });
+}
+
+export async function queryHistory(query: HistoryQuery): Promise<HistoryPage> {
+  if (!isTauriRuntime()) return getDemo().queryHistory(query);
+  return invoke<HistoryPage>('query_history', { query });
+}
+
+export async function exportHistoryJsonl(
+  query: HistoryQuery,
+  maskSensitive: boolean
+): Promise<string> {
+  if (!isTauriRuntime()) return getDemo().exportHistoryJsonl(query, maskSensitive);
+  return invoke<string>('export_history_jsonl', { query, maskSensitive });
 }

@@ -8,6 +8,8 @@
   } from '../lib/types';
   import {
     collectFolderPaths,
+    conciseStatusDetail,
+    describeBackendHealth,
     filterTopicTree,
     formatClock,
     maskHost,
@@ -26,12 +28,15 @@
     selectedTopic: string | null;
     middleMode: 'tree' | 'stream';
     filterQuery: string;
+    filterError?: string | null;
+    filterSynced?: boolean;
     privacyMode: boolean;
     theme: 'dark' | 'light';
     nowMs: number;
     filterInputRef?: HTMLInputElement | null;
     onSelectBroker: (brokerId: string) => void;
     onToggleConnection: (broker: BrokerConfig) => void;
+    onReconnect: (broker: BrokerConfig) => void;
     onOpenNewBroker: () => void;
     onOpenEditBroker: (broker: BrokerConfig) => void;
     onOpenImportMqttx: () => void;
@@ -57,12 +62,15 @@
     selectedTopic,
     middleMode,
     filterQuery,
+    filterError = null,
+    filterSynced = false,
     privacyMode,
     theme,
     nowMs,
     filterInputRef = $bindable(null),
     onSelectBroker,
     onToggleConnection,
+    onReconnect,
     onOpenNewBroker,
     onOpenEditBroker,
     onOpenImportMqttx,
@@ -87,9 +95,14 @@
   let newSubQos = $state(1);
   let newSubNoLocal = $state(false);
 
-  const filteredTree = $derived(filterTopicTree(tree, filterQuery));
+  // When backend filter is synced (or invalid, so backend keeps previous filter),
+  // trust the backend's full-payload filtered tree/stream instead of re-filtering truncated 120-char previews.
+  const useBackendFiltered = $derived(filterSynced || Boolean(filterError));
+  const filteredTree = $derived(useBackendFiltered ? tree : filterTopicTree(tree, filterQuery));
   const filteredStream = $derived(
-    streamTail.filter((m) => matchesFilter(m.topic, m.payloadText, filterQuery))
+    useBackendFiltered
+      ? streamTail
+      : streamTail.filter((m) => matchesFilter(m.topic, m.payloadText, filterQuery))
   );
 
   const statusDotClass = $derived.by(() => {
@@ -103,6 +116,27 @@
     if (!stats) return '0 topics · 0.0/s';
     if (stats.paused) return `Paused · +${stats.bufferedWhilePaused}`;
     return `${stats.topicCount} topics · ${stats.msgPerSec.toFixed(1)}/s`;
+  });
+
+  const healthNotes = $derived(describeBackendHealth(stats));
+  const evictedCount = $derived(stats?.evictedCount ?? 0);
+  const droppedInbound = $derived(stats?.droppedInbound ?? 0);
+  const historyDropped = $derived(stats?.historyDropped ?? 0);
+  const historyError = $derived(stats?.historyError ?? null);
+  const hasHistoryWarning = $derived(Boolean(historyError) || historyDropped > 0);
+  const showConnStatusBar = $derived(
+    Boolean(
+      activeBroker &&
+        stats &&
+        (stats.status === 'error' || stats.status === 'reconnecting') &&
+        stats.statusDetail?.trim()
+    )
+  );
+  const footerTooltip = $derived.by(() => {
+    const lines: string[] = [];
+    if (stats?.treeCapped) lines.push('Topic tree cap active');
+    for (const n of healthNotes) lines.push(n.detail);
+    return lines.length > 0 ? lines.join('\n') : undefined;
   });
 
   function toggleFolder(path: string) {
@@ -260,9 +294,45 @@
           <span>Import from MQTTX...</span>
           <span class="pop-item-sub">.json</span>
         </button>
+
+        {#if stats?.keyringEphemeral}
+          <div class="pop-sep"></div>
+          <div class="pop-keyring-note" title="OS keyring unavailable — secrets are kept in memory for this session only">
+            Session-only secrets (OS keyring unavailable)
+          </div>
+        {/if}
       </div>
     {/if}
   </div>
+
+  {#if showConnStatusBar && activeBroker && stats}
+    <div
+      class={['conn-status-bar', stats.status === 'error' && 'is-error']}
+      role="status"
+      title={stats.statusDetail ?? undefined}
+    >
+      <div class="conn-status-text">
+        <span class={['dot', stats.status === 'error' ? 'dot-warn' : 'dot-idle']}></span>
+        <span class="conn-status-msg">{conciseStatusDetail(stats.statusDetail)}</span>
+      </div>
+      <div class="conn-status-actions">
+        <button
+          type="button"
+          class="quiet-link conn-action"
+          onclick={() => onReconnect(activeBroker)}
+        >
+          Reconnect
+        </button>
+        <button
+          type="button"
+          class="quiet-link"
+          onclick={() => onOpenEditBroker(activeBroker)}
+        >
+          Edit
+        </button>
+      </div>
+    </div>
+  {/if}
 
   <!-- 2. Search + Pause + Sub -->
   <div class="sidebar-controls">
@@ -274,7 +344,8 @@
       <input
         bind:this={filterInputRef}
         type="text"
-        class="search-input"
+        class={['search-input', filterError && 'has-error']}
+        aria-invalid={Boolean(filterError)}
         placeholder="Filter (+/#, /re/, $.x>1)"
         value={filterQuery}
         oninput={(e) => onFilterChange((e.currentTarget as HTMLInputElement).value)}
@@ -402,6 +473,11 @@
   </div>
 
   <!-- 3. Tree | Stream Underline Toggle -->
+  {#if filterError}
+    <div class="filter-error" role="alert" title={filterError}>
+      {filterError}
+    </div>
+  {/if}
   <div class="mode-bar">
     <div class="mode-tabs">
       <button
@@ -481,11 +557,43 @@
     {/if}
   </div>
 
+  <!-- 4b. Honest Storage / Backpressure Banners (never hidden) -->
+  {#if hasHistoryWarning}
+    <div
+      class="health-banner warn"
+      role="alert"
+      title={`SQLite history: ${[historyError, historyDropped > 0 ? `${historyDropped.toLocaleString('en-US')} dropped` : null].filter(Boolean).join(' · ')}`}
+    >
+      <span class="health-banner-label">SQLite history:</span>
+      <span class="health-banner-msg">
+        {#if historyError}{historyError}{/if}
+        {#if historyError && historyDropped > 0} · {/if}
+        {#if historyDropped > 0}{historyDropped.toLocaleString('en-US')} not persisted{/if}
+      </span>
+    </div>
+  {/if}
+
   <!-- 5. Slim Bottom Footer (36px) -->
   <div class="sidebar-footer">
-    <span title={stats?.treeCapped ? 'Topic tree cap active' : undefined}>
-      {footerStatusText}
-    </span>
+    <div class="footer-status" title={footerTooltip}>
+      <span class="footer-summary">{footerStatusText}</span>
+      {#if evictedCount > 0}
+        <span
+          class="footer-pill muted"
+          title={`Ring evicted ${evictedCount.toLocaleString('en-US')} (oldest rotated, not MQTT loss)`}
+        >
+          Ring evicted {evictedCount.toLocaleString('en-US')}
+        </span>
+      {/if}
+      {#if droppedInbound > 0}
+        <span
+          class="footer-pill warn"
+          title={`Dropped ${droppedInbound.toLocaleString('en-US')} (backpressure)`}
+        >
+          Dropped {droppedInbound.toLocaleString('en-US')}
+        </span>
+      {/if}
+    </div>
     <div class="footer-actions">
       <button
         type="button"

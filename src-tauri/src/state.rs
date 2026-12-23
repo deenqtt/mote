@@ -1,5 +1,6 @@
 use std::collections::HashMap;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc as std_mpsc;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -9,11 +10,12 @@ use mote_core::client::{
     validate_clear_retained_guard, validate_publish_guard, validate_subscribe_topic, BrokerEvent,
     BrokerHandle, MqttBrokerActor,
 };
+use mote_core::filter::TopicFilter;
 use mote_core::ring::{MessageRing, DEFAULT_RING_MAX_BYTES, DEFAULT_RING_MAX_MESSAGES};
 use mote_core::tree::TopicTree;
 use mote_core::types::{
-    AppSettings, BrokerConfig, BrokerEnvironment, BrokerStats, ConnectionStatus, MessageRecord,
-    PublishPreset, PublishRequest, SubscriptionSpec, TopicInspectorData, TopicNodeSnapshot,
+    AppSettings, BrokerConfig, BrokerStats, ConnectionStatus, HistoryPage, HistoryQuery,
+    MessageRecord, PublishPreset, PublishRequest, SubscriptionSpec, TopicInspectorData, TopicNodeSnapshot,
     UiFrame,
 };
 use mote_core::MoteError;
@@ -49,6 +51,11 @@ const HISTORY_MAX_ROWS: usize = 50_000;
 const HISTORY_MAX_AGE_DAYS: u32 = 7;
 const HISTORY_PRUNE_EVERY_INSERTS: usize = 5_000;
 const HISTORY_PRUNE_INTERVAL: Duration = Duration::from_secs(60);
+/// Total time budget for graceful MQTT `DISCONNECT` flushes during application shutdown.
+const SHUTDOWN_ACTOR_TIMEOUT: Duration = Duration::from_secs(1);
+
+/// Shared slot holding the last SQLite history writer error (cleared on the next good write).
+type HistoryErrorSlot = Arc<Mutex<Option<String>>>;
 
 struct BrokerRuntime {
     config: BrokerConfig,
@@ -64,15 +71,34 @@ struct BrokerRuntime {
     frozen_tree: Option<Vec<TopicNodeSnapshot>>,
     frozen_inspector: Option<TopicInspectorData>,
     history_tx: Option<std_mpsc::SyncSender<MessageRecord>>,
+    history_thread: Option<std::thread::JoinHandle<()>>,
     history_dropped: u64,
+    history_error: HistoryErrorSlot,
+    history_error_dirty: Arc<AtomicBool>,
+    keyring_ephemeral: bool,
+    filter: TopicFilter,
 }
 
 impl BrokerRuntime {
-    fn new(config: BrokerConfig, ring_max_messages: usize, ring_max_bytes: usize) -> Self {
-        let history_tx = if config.persist_history {
-            spawn_history_writer(&config.id)
+    fn new(
+        config: BrokerConfig,
+        ring_max_messages: usize,
+        ring_max_bytes: usize,
+        keyring_ephemeral: bool,
+    ) -> Self {
+        let history_error: HistoryErrorSlot = Arc::new(Mutex::new(None));
+        let history_error_dirty = Arc::new(AtomicBool::new(false));
+        let (history_tx, history_thread) = if config.persist_history {
+            match spawn_history_writer(
+                &config.id,
+                history_error.clone(),
+                history_error_dirty.clone(),
+            ) {
+                Some((tx, th)) => (Some(tx), Some(th)),
+                None => (None, None),
+            }
         } else {
-            None
+            (None, None)
         };
         Self {
             config,
@@ -88,16 +114,50 @@ impl BrokerRuntime {
             frozen_tree: None,
             frozen_inspector: None,
             history_tx,
+            history_thread,
             history_dropped: 0,
+            history_error,
+            history_error_dirty,
+            keyring_ephemeral,
+            filter: TopicFilter::all(),
         }
     }
 
-    fn sync_history_writer(&mut self) {
-        if self.config.persist_history && self.history_tx.is_none() {
-            self.history_tx = spawn_history_writer(&self.config.id);
-        } else if !self.config.persist_history && self.history_tx.is_some() {
-            // Dropping the sender signals the background writer thread to flush and exit cleanly.
-            self.history_tx = None;
+    /// Drops the writer's sender (signalling flush + exit) and returns the thread handle so the
+    /// caller can `join()` it OUTSIDE the shared-state lock.
+    fn stop_history_writer(&mut self) -> Option<std::thread::JoinHandle<()>> {
+        self.history_tx = None;
+        self.history_thread.take()
+    }
+
+    /// Reconciles the SQLite writer with `config.persist_history`.
+    /// Returns a handle to join (outside the state lock) when persistence was just disabled.
+    fn sync_history_writer(&mut self) -> Option<std::thread::JoinHandle<()>> {
+        if self.config.persist_history {
+            let alive = self.history_tx.is_some()
+                && self.history_thread.as_ref().is_some_and(|t| !t.is_finished());
+            if !alive {
+                let stale = self.stop_history_writer();
+                if let Some(th) = stale {
+                    let _ = th.join();
+                }
+                set_history_error(&self.history_error, &self.history_error_dirty, None);
+                if let Some((tx, th)) = spawn_history_writer(
+                    &self.config.id,
+                    self.history_error.clone(),
+                    self.history_error_dirty.clone(),
+                ) {
+                    self.history_tx = Some(tx);
+                    self.history_thread = Some(th);
+                }
+            }
+            None
+        } else if self.history_tx.is_some() || self.history_thread.is_some() {
+            let th = self.stop_history_writer();
+            set_history_error(&self.history_error, &self.history_error_dirty, None);
+            th
+        } else {
+            None
         }
     }
 
@@ -109,13 +169,21 @@ impl BrokerRuntime {
                     self.history_dropped = self.history_dropped.saturating_add(1);
                 }
                 Err(std_mpsc::TrySendError::Disconnected(_)) => {
+                    self.history_dropped = self.history_dropped.saturating_add(1);
                     warn!(
                         broker_id = %self.config.id,
                         "opt-in SQLite history writer disconnected; disabling writer handle"
                     );
                     self.history_tx = None;
+                    // The writer thread has already exited; reap it (never blocks long).
+                    if let Some(th) = self.history_thread.take() {
+                        let _ = th.join();
+                    }
                 }
             }
+        } else if self.config.persist_history {
+            // Persistence is opted-in, but the writer failed to start or already exited.
+            self.history_dropped = self.history_dropped.saturating_add(1);
         }
     }
 
@@ -125,7 +193,7 @@ impl BrokerRuntime {
         }
         self.ring.set_paused(paused);
         if paused {
-            self.frozen_tree = Some(self.tree.snapshot(None));
+            self.frozen_tree = Some(self.tree.snapshot(self.active_filter()));
             self.frozen_inspector = self
                 .selected_topic
                 .as_deref()
@@ -135,6 +203,19 @@ impl BrokerRuntime {
             self.frozen_tree = None;
             self.frozen_inspector = None;
             self.last_paused_push = None;
+        }
+        self.dirty = true;
+    }
+
+    /// `Some(&filter)` only when a non-trivial filter is set (so `snapshot` skips filtering work).
+    fn active_filter(&self) -> Option<&TopicFilter> {
+        (!self.filter.is_all()).then_some(&self.filter)
+    }
+
+    fn set_filter(&mut self, filter: TopicFilter) {
+        self.filter = filter;
+        if self.ring.is_paused() {
+            self.frozen_tree = Some(self.tree.snapshot(self.active_filter()));
         }
         self.dirty = true;
     }
@@ -157,12 +238,12 @@ impl BrokerRuntime {
         let tree = if paused {
             self.frozen_tree
                 .clone()
-                .unwrap_or_else(|| self.tree.snapshot(None))
+                .unwrap_or_else(|| self.tree.snapshot(self.active_filter()))
         } else {
-            self.tree.snapshot(None)
+            self.tree.snapshot(self.active_filter())
         };
 
-        let mut stream_tail = self.ring.visible_tail(STREAM_TAIL_LIMIT);
+        let mut stream_tail = self.ring.visible_filtered(&self.filter, STREAM_TAIL_LIMIT);
         stream_tail.reverse(); // Newest first for the Stream viewport.
 
         let inspector = if paused {
@@ -184,6 +265,11 @@ impl BrokerRuntime {
             buffered_while_paused: self.ring.buffered_while_paused(),
             tree_capped: self.tree.is_capped(),
             ring_bytes: self.ring.bytes(),
+            evicted_count: self.ring.evicted_count(),
+            dropped_inbound: self.actor.as_ref().map(|a| a.dropped_inbound()).unwrap_or(0),
+            history_dropped: self.history_dropped,
+            history_error: self.history_error.lock().ok().and_then(|g| g.clone()),
+            keyring_ephemeral: self.keyring_ephemeral,
         };
 
         UiFrame {
@@ -208,6 +294,7 @@ struct SharedState {
 pub struct AppState {
     config_store: ConfigStore,
     secret_store: SecretStore,
+    keyring_ephemeral: bool,
     event_tx: mpsc::Sender<BrokerEvent>,
     inner: Arc<Mutex<SharedState>>,
 }
@@ -217,6 +304,7 @@ impl AppState {
     pub fn new() -> Result<(Self, mpsc::Receiver<BrokerEvent>), String> {
         let config_store = ConfigStore::default_location().map_err(|e| e.to_string())?;
         let secret_store = SecretStore::os_keyring_or_memory();
+        let keyring_ephemeral = secret_store.is_ephemeral();
         let settings = config_store.load_settings().map_err(|e| e.to_string())?;
         let saved_brokers = config_store.load_brokers().map_err(|e| e.to_string())?;
 
@@ -235,7 +323,7 @@ impl AppState {
         for cfg in saved_brokers {
             brokers.insert(
                 cfg.id.clone(),
-                BrokerRuntime::new(cfg, ring_max_messages, ring_max_bytes),
+                BrokerRuntime::new(cfg, ring_max_messages, ring_max_bytes, keyring_ephemeral),
             );
         }
 
@@ -243,6 +331,7 @@ impl AppState {
         let state = Self {
             config_store,
             secret_store,
+            keyring_ephemeral,
             event_tx,
             inner: Arc::new(Mutex::new(SharedState {
                 brokers,
@@ -289,23 +378,32 @@ impl AppState {
             .upsert_broker(config.clone())
             .map_err(|e| e.to_string())?;
 
-        let active_actor = {
+        let (active_actor, stale_writer) = {
             let mut guard = self.lock_state()?;
             let max_msgs = guard.ring_max_messages;
             let max_bytes = guard.ring_max_bytes;
             if let Some(rt) = guard.brokers.get_mut(&config.id) {
                 rt.config = config.clone();
-                rt.sync_history_writer();
+                let stale = rt.sync_history_writer();
                 rt.dirty = true;
-                rt.actor.clone()
+                (rt.actor.clone(), stale)
             } else {
                 guard.brokers.insert(
                     config.id.clone(),
-                    BrokerRuntime::new(config.clone(), max_msgs, max_bytes),
+                    BrokerRuntime::new(
+                        config.clone(),
+                        max_msgs,
+                        max_bytes,
+                        self.keyring_ephemeral,
+                    ),
                 );
-                None
+                (None, None)
             }
         };
+
+        // Persistence just disabled: let in-flight SQLite batches + WAL checkpoint finish
+        // without blocking the Tokio runtime or holding the state lock.
+        join_history_threads_async(stale_writer.into_iter().collect()).await;
 
         if let Some(actor) = active_actor {
             let _ = actor.update_config(config.clone()).await;
@@ -315,17 +413,21 @@ impl AppState {
     }
 
     pub async fn delete_broker(&self, broker_id: String) -> Result<(), String> {
-        let (actor, secret_ref) = {
+        let (actor, secret_ref, writer) = {
             let mut guard = self.lock_state()?;
             match guard.brokers.remove(&broker_id) {
-                Some(rt) => (rt.actor, rt.config.secret_ref),
-                None => (None, None),
+                Some(mut rt) => {
+                    let writer = rt.stop_history_writer();
+                    (rt.actor.take(), rt.config.secret_ref.clone(), writer)
+                }
+                None => (None, None, None),
             }
         };
 
         if let Some(handle) = actor {
             let _ = handle.shutdown().await;
         }
+        join_history_threads_async(writer.into_iter().collect()).await;
 
         if let Some(key) = secret_ref {
             if let Err(err) = self.secret_store.delete(&key) {
@@ -500,17 +602,14 @@ impl AppState {
             (rt.config.clone(), rt.actor.clone())
         };
 
-        // Always block read-only brokers and enforce explicit `confirm_prod` on PROD brokers.
-        // For non-PROD brokers, the dedicated `clear_retained` UI action already represents
-        // an explicit user intent, so we allow it once topic and read-only checks pass.
-        let effective_confirm = confirm_prod || config.env != BrokerEnvironment::Prod;
-        validate_clear_retained_guard(&config, &topic, effective_confirm)
-            .map_err(|e| e.to_string())?;
+        // Strict backend guard on EVERY environment: read-only brokers are blocked and an
+        // explicit `confirm_prod == true` (UI confirmation modal) is always required.
+        validate_clear_retained_guard(&config, &topic, confirm_prod).map_err(|e| e.to_string())?;
 
         let handle =
             actor.ok_or_else(|| MoteError::NotConnected(broker_id.clone()).to_string())?;
         handle
-            .clear_retained(topic, effective_confirm)
+            .clear_retained(topic, confirm_prod)
             .await
             .map_err(|e| e.to_string())?;
         Ok(())
@@ -524,6 +623,109 @@ impl AppState {
             .ok_or_else(|| format!("broker '{broker_id}' not found"))?;
         rt.set_paused(paused);
         Ok(())
+    }
+
+    /// Compiles and applies a Rust-side topic/payload filter (substring, MQTT wildcard,
+    /// `/regex/`, or JSONPath). Invalid queries return a clean error and leave the old filter.
+    pub fn set_filter(&self, broker_id: String, query: String) -> Result<(), String> {
+        let filter = TopicFilter::parse(&query).map_err(|e| e.to_string())?;
+        let mut guard = self.lock_state()?;
+        let rt = guard
+            .brokers
+            .get_mut(&broker_id)
+            .ok_or_else(|| format!("broker '{broker_id}' not found"))?;
+        rt.set_filter(filter);
+        Ok(())
+    }
+
+    /// Paginated search over one broker's opt-in SQLite history (blocking; call from
+    /// `spawn_blocking`). Returns an empty page when history was never enabled.
+    pub fn query_history_blocking(&self, query: HistoryQuery) -> Result<HistoryPage, String> {
+        let Some(db) = open_history_for_read(&query.broker_id)? else {
+            return Ok(HistoryPage::default());
+        };
+        db.search_history(&query).map_err(|e| e.to_string())
+    }
+
+    /// Exports every row matching `query` (ignoring paging) as newline-delimited JSON.
+    pub fn export_history_jsonl_blocking(
+        &self,
+        query: HistoryQuery,
+        mask_sensitive: bool,
+    ) -> Result<String, String> {
+        let Some(db) = open_history_for_read(&query.broker_id)? else {
+            return Ok(String::new());
+        };
+        db.export_jsonl(&query, mask_sensitive)
+            .map_err(|e| e.to_string())
+    }
+
+    pub async fn query_history(&self, query: HistoryQuery) -> Result<HistoryPage, String> {
+        let this = self.clone();
+        tokio::task::spawn_blocking(move || this.query_history_blocking(query))
+            .await
+            .map_err(|e| format!("history query task failed: {e}"))?
+    }
+
+    pub async fn export_history_jsonl(
+        &self,
+        query: HistoryQuery,
+        mask_sensitive: bool,
+    ) -> Result<String, String> {
+        let this = self.clone();
+        tokio::task::spawn_blocking(move || {
+            this.export_history_jsonl_blocking(query, mask_sensitive)
+        })
+        .await
+        .map_err(|e| format!("history export task failed: {e}"))?
+    }
+
+    /// Graceful, bounded shutdown for `RunEvent::Exit`: asks every broker actor to send a
+    /// clean MQTT `DISCONNECT` (<= 1 s total), then drops every SQLite writer sender and joins
+    /// all `mote-hist-*` threads so in-flight batches + WAL checkpoint finish before exit.
+    pub fn shutdown_blocking(&self) {
+        let (actors, writers) = {
+            let Ok(mut guard) = self.inner.lock() else {
+                return;
+            };
+            let mut actors = Vec::new();
+            let mut writers = Vec::new();
+            for rt in guard.brokers.values_mut() {
+                rt.frame_channel = None;
+                if let Some(actor) = rt.actor.take() {
+                    actors.push(actor);
+                }
+                if let Some(th) = rt.stop_history_writer() {
+                    writers.push(th);
+                }
+            }
+            (actors, writers)
+        };
+
+        if !actors.is_empty() {
+            let flush = async move {
+                let _ = tokio::time::timeout(SHUTDOWN_ACTOR_TIMEOUT, async {
+                    let mut set = tokio::task::JoinSet::new();
+                    for actor in actors {
+                        set.spawn(async move {
+                            let cmd_tx = actor.command_sender();
+                            let _ = actor.shutdown().await;
+                            // Wait until the actor finishes `disconnect_gracefully()` and exits.
+                            cmd_tx.closed().await;
+                        });
+                    }
+                    while set.join_next().await.is_some() {}
+                })
+                .await;
+            };
+            tauri::async_runtime::block_on(flush);
+        }
+
+        for th in writers {
+            if th.join().is_err() {
+                warn!("SQLite history writer thread panicked during shutdown");
+            }
+        }
     }
 
     pub fn select_topic(&self, broker_id: String, topic: Option<String>) -> Result<(), String> {
@@ -576,20 +778,31 @@ impl AppState {
             "imported MQTTX profiles into config & keyring stores"
         );
 
-        let mut guard = self.lock_state()?;
-        let max_msgs = guard.ring_max_messages;
-        let max_bytes = guard.ring_max_bytes;
-        for cfg in &report.brokers {
-            if let Some(rt) = guard.brokers.get_mut(&cfg.id) {
-                rt.config = cfg.clone();
-                rt.sync_history_writer();
-                rt.dirty = true;
-            } else {
-                guard.brokers.insert(
-                    cfg.id.clone(),
-                    BrokerRuntime::new(cfg.clone(), max_msgs, max_bytes),
-                );
+        let mut stale_writers = Vec::new();
+        {
+            let mut guard = self.lock_state()?;
+            let max_msgs = guard.ring_max_messages;
+            let max_bytes = guard.ring_max_bytes;
+            for cfg in &report.brokers {
+                if let Some(rt) = guard.brokers.get_mut(&cfg.id) {
+                    rt.config = cfg.clone();
+                    stale_writers.extend(rt.sync_history_writer());
+                    rt.dirty = true;
+                } else {
+                    guard.brokers.insert(
+                        cfg.id.clone(),
+                        BrokerRuntime::new(
+                            cfg.clone(),
+                            max_msgs,
+                            max_bytes,
+                            self.keyring_ephemeral,
+                        ),
+                    );
+                }
             }
+        }
+        for th in stale_writers {
+            let _ = th.join();
         }
 
         Ok(report.brokers)
@@ -690,13 +903,15 @@ impl AppState {
                     continue;
                 };
 
+                if rt.history_error_dirty.swap(false, Ordering::AcqRel) {
+                    rt.dirty = true;
+                }
+
                 let should_send = if rt.ring.is_paused() {
-                    if rt.dirty {
-                        rt.last_paused_push = Some(now);
-                        true
-                    } else if rt
-                        .last_paused_push
-                        .map_or(true, |prev| now.duration_since(prev) >= PAUSED_TICK_INTERVAL)
+                    if rt.dirty
+                        || rt
+                            .last_paused_push
+                            .is_none_or(|prev| now.duration_since(prev) >= PAUSED_TICK_INTERVAL)
                     {
                         rt.last_paused_push = Some(now);
                         true
@@ -774,14 +989,72 @@ pub async fn run_event_and_frame_loop(state: AppState, mut event_rx: mpsc::Recei
     }
 }
 
+fn set_history_error(
+    slot: &HistoryErrorSlot,
+    dirty_flag: &AtomicBool,
+    value: Option<String>,
+) {
+    if let Ok(mut g) = slot.lock() {
+        if *g != value {
+            *g = value;
+            dirty_flag.store(true, Ordering::Release);
+        }
+    }
+}
+
+/// Joins SQLite writer threads on the blocking pool so the Tokio runtime is never stalled.
+async fn join_history_threads_async(threads: Vec<std::thread::JoinHandle<()>>) {
+    if threads.is_empty() {
+        return;
+    }
+    let _ = tokio::task::spawn_blocking(move || {
+        for th in threads {
+            if th.join().is_err() {
+                warn!("SQLite history writer thread panicked");
+            }
+        }
+    })
+    .await;
+}
+
+/// Opens an existing per-broker history DB for reading; `Ok(None)` when it was never created.
+fn open_history_for_read(broker_id: &str) -> Result<Option<HistoryDb>, String> {
+    if broker_id.trim().is_empty() {
+        return Err("history query requires a broker id".to_string());
+    }
+    let dir = default_history_dir().map_err(|e| e.to_string())?;
+    let path = history_db_path(&dir, broker_id);
+    if !path.exists() {
+        return Ok(None);
+    }
+    HistoryDb::open(&path).map(Some).map_err(|e| e.to_string())
+}
+
+type HistoryWriter = (
+    std_mpsc::SyncSender<MessageRecord>,
+    std::thread::JoinHandle<()>,
+);
+
 /// Spawns a dedicated non-blocking OS thread owning one broker's opt-in WAL SQLite `HistoryDb`.
 ///
 /// Only spawned when `BrokerConfig.persist_history == true` (0 bytes on disk by default).
-fn spawn_history_writer(broker_id: &str) -> Option<std_mpsc::SyncSender<MessageRecord>> {
+/// Errors are surfaced through `error_slot` (set on failure, cleared on the next good batch)
+/// so the UI never hides a storage failure. Dropping the returned sender makes the thread
+/// flush its pending batch, checkpoint the WAL, and exit; callers then `join()` the handle.
+fn spawn_history_writer(
+    broker_id: &str,
+    error_slot: HistoryErrorSlot,
+    error_dirty: Arc<AtomicBool>,
+) -> Option<HistoryWriter> {
     let dir = match default_history_dir() {
         Ok(dir) => dir,
         Err(err) => {
             warn!(broker_id = %broker_id, error = %err, "unable to resolve history directory");
+            set_history_error(
+                &error_slot,
+                &error_dirty,
+                Some(format!("history directory unavailable: {err}")),
+            );
             return None;
         }
     };
@@ -789,6 +1062,8 @@ fn spawn_history_writer(broker_id: &str) -> Option<std_mpsc::SyncSender<MessageR
     let db_path = history_db_path(&dir, broker_id);
     let (tx, rx) = std_mpsc::sync_channel::<MessageRecord>(HISTORY_QUEUE_CAP);
     let bid = broker_id.to_string();
+    let thread_error_slot = error_slot.clone();
+    let thread_error_dirty = error_dirty.clone();
 
     let spawn_res = std::thread::Builder::new()
         .name(format!("mote-hist-{}", sanitize_filename(&bid)))
@@ -802,6 +1077,11 @@ fn spawn_history_writer(broker_id: &str) -> Option<std_mpsc::SyncSender<MessageR
                         error = %err,
                         "failed to open opt-in SQLite history database"
                     );
+                    set_history_error(
+                        &thread_error_slot,
+                        &thread_error_dirty,
+                        Some(format!("open failed: {err}")),
+                    );
                     return;
                 }
             };
@@ -810,13 +1090,34 @@ fn spawn_history_writer(broker_id: &str) -> Option<std_mpsc::SyncSender<MessageR
             let mut inserts_since_prune: usize = 0;
             let mut last_prune = Instant::now();
 
+            let write_batch = |db: &mut HistoryDb,
+                               batch: &mut Vec<MessageRecord>,
+                               inserts: &mut usize| {
+                match db.insert_batch(batch) {
+                    Ok(written) => {
+                        *inserts = inserts.saturating_add(written);
+                        set_history_error(&thread_error_slot, &thread_error_dirty, None);
+                    }
+                    Err(err) => {
+                        warn!(broker_id = %bid, error = %err, "SQLite batch insert failed");
+                        set_history_error(
+                            &thread_error_slot,
+                            &thread_error_dirty,
+                            Some(format!("write failed: {err}")),
+                        );
+                    }
+                }
+                batch.clear();
+            };
+
             loop {
                 let first = match rx.recv_timeout(HISTORY_FLUSH_INTERVAL) {
                     Ok(rec) => Some(rec),
                     Err(std_mpsc::RecvTimeoutError::Timeout) => None,
                     Err(std_mpsc::RecvTimeoutError::Disconnected) => {
+                        // Sender dropped (persistence disabled or app exit): flush and finish.
                         if !batch.is_empty() {
-                            let _ = db.insert_batch(&batch);
+                            write_batch(&mut db, &mut batch, &mut inserts_since_prune);
                         }
                         break;
                     }
@@ -833,15 +1134,7 @@ fn spawn_history_writer(broker_id: &str) -> Option<std_mpsc::SyncSender<MessageR
                 }
 
                 if !batch.is_empty() {
-                    match db.insert_batch(&batch) {
-                        Ok(written) => {
-                            inserts_since_prune = inserts_since_prune.saturating_add(written);
-                        }
-                        Err(err) => {
-                            warn!(broker_id = %bid, error = %err, "SQLite batch insert failed");
-                        }
-                    }
-                    batch.clear();
+                    write_batch(&mut db, &mut batch, &mut inserts_since_prune);
                 }
 
                 if inserts_since_prune >= HISTORY_PRUNE_EVERY_INSERTS
@@ -850,17 +1143,40 @@ fn spawn_history_writer(broker_id: &str) -> Option<std_mpsc::SyncSender<MessageR
                 {
                     if let Err(err) = db.prune_and_vacuum(HISTORY_MAX_ROWS, HISTORY_MAX_AGE_DAYS) {
                         warn!(broker_id = %bid, error = %err, "SQLite prune_and_vacuum failed");
+                        set_history_error(
+                            &thread_error_slot,
+                            &thread_error_dirty,
+                            Some(format!("prune failed: {err}")),
+                        );
                     }
                     inserts_since_prune = 0;
                     last_prune = Instant::now();
                 }
             }
+
+            // Final retention pass + `wal_checkpoint(TRUNCATE)` so the on-disk file is compact
+            // and self-contained before the thread (and possibly the process) exits.
+            if inserts_since_prune > 0 {
+                if let Err(err) = db.prune_and_vacuum(HISTORY_MAX_ROWS, HISTORY_MAX_AGE_DAYS) {
+                    warn!(broker_id = %bid, error = %err, "final SQLite checkpoint failed");
+                    set_history_error(
+                        &thread_error_slot,
+                        &thread_error_dirty,
+                        Some(format!("prune failed: {err}")),
+                    );
+                }
+            }
         });
 
     match spawn_res {
-        Ok(_) => Some(tx),
+        Ok(handle) => Some((tx, handle)),
         Err(err) => {
             warn!(broker_id = %broker_id, error = %err, "failed to spawn SQLite history thread");
+            set_history_error(
+                &error_slot,
+                &error_dirty,
+                Some(format!("spawn failed: {err}")),
+            );
             None
         }
     }

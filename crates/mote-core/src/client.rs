@@ -22,6 +22,7 @@ use rumqttc::tokio_rustls::rustls::{
 use rumqttc::{TlsConfiguration, Transport};
 use sha2::{Digest, Sha256};
 use std::path::Path;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::{mpsc, oneshot};
@@ -77,7 +78,12 @@ pub enum BrokerEvent {
     MessagePublished(MessageRecord),
 }
 
-/// Exponential reconnect backoff (`500ms -> 1s -> 2s -> ... -> 30s`).
+/// Maximum relative jitter applied to reconnect delays (±20%).
+const BACKOFF_JITTER: f64 = 0.2;
+/// Maximum time spent flushing a graceful MQTT `DISCONNECT` before dropping the socket.
+const GRACEFUL_DISCONNECT_TIMEOUT: Duration = Duration::from_millis(250);
+
+/// Exponential reconnect backoff with ±20% jitter (`~500ms -> ~1s -> ~2s -> ... -> ~30s`).
 #[derive(Debug, Clone)]
 pub struct ReconnectBackoff {
     initial: Duration,
@@ -102,15 +108,124 @@ impl ReconnectBackoff {
         }
     }
 
+    /// Next reconnect delay with random ±20% jitter (avoids thundering-herd reconnects).
+    /// The result is always clamped into `initial..=max`.
     pub fn next_delay(&mut self) -> Duration {
-        let delay = self.current;
+        let factor: f64 = rand::random_range(-BACKOFF_JITTER..=BACKOFF_JITTER);
+        self.next_delay_with_jitter(factor)
+    }
+
+    /// Deterministic variant of [`ReconnectBackoff::next_delay`]: `factor` is clamped to
+    /// `[-0.2, 0.2]` and applied multiplicatively; the result stays within `initial..=max`.
+    pub fn next_delay_with_jitter(&mut self, factor: f64) -> Duration {
+        let factor = if factor.is_finite() {
+            factor.clamp(-BACKOFF_JITTER, BACKOFF_JITTER)
+        } else {
+            0.0
+        };
+        let base = self.current;
+        let jittered = base.mul_f64(1.0 + factor).clamp(self.initial, self.max);
         self.current = self.current.saturating_mul(2).min(self.max);
-        delay
+        jittered
     }
 
     pub fn reset(&mut self) {
         self.current = self.initial;
     }
+}
+
+/// Classify a connection error message as FATAL (retrying can never succeed without user action):
+/// MQTT auth/protocol rejections and TLS certificate validation failures.
+///
+/// Network I/O, EOF, timeout and DNS errors are transient and return `false`.
+pub fn is_fatal_connection_error(err_msg: &str) -> bool {
+    const FATAL_MARKERS: &[&str] = &[
+        // MQTT CONNACK rejections (v3.1.1 + v5 reason codes).
+        "NotAuthorized",
+        "BadUserNameOrPassword",
+        "BadUserNamePassword",
+        "Banned",
+        "ClientIdentifierNotValid",
+        "BadClientId",
+        "RefusedProtocolVersion",
+        "UnsupportedProtocolVersion",
+        "BadAuthenticationMethod",
+        // TLS certificate validation failures (rustls `CertificateError`).
+        "InvalidCertificate",
+        "invalid peer certificate",
+        "CertificateExpired",
+        "CertNotYetValid",
+        "UnknownIssuer",
+        "BadSignature",
+        "NotValidForName",
+        "NotValidForNameContext",
+        "CertificateRevoked",
+        "certificate not valid",
+        "certificate expired",
+        "unknown certificate",
+    ];
+    let lower = err_msg.to_ascii_lowercase();
+    FATAL_MARKERS
+        .iter()
+        .any(|m| lower.contains(&m.to_ascii_lowercase()))
+}
+
+/// Concise, secret-free diagnostic for a fatal connection error.
+fn fatal_diagnostic(err_msg: &str) -> String {
+    let lower = err_msg.to_ascii_lowercase();
+    let reason = if lower.contains("baduser") {
+        "broker rejected credentials (bad username or password)"
+    } else if lower.contains("notauthorized") || lower.contains("banned") {
+        "broker rejected the connection (not authorized)"
+    } else if lower.contains("clientidentifier") || lower.contains("badclientid") {
+        "broker rejected the client ID"
+    } else if lower.contains("protocolversion") {
+        "broker does not support this MQTT protocol version"
+    } else if lower.contains("expired") || lower.contains("notyetvalid") {
+        "TLS certificate expired or not yet valid"
+    } else if lower.contains("unknownissuer") || lower.contains("unknown issuer") {
+        "TLS certificate issuer is not trusted"
+    } else if lower.contains("notvalidforname") || lower.contains("not valid for name") {
+        "TLS certificate does not match the host name"
+    } else if lower.contains("badsignature") {
+        "TLS certificate signature/pin mismatch"
+    } else if lower.contains("certificate") {
+        "TLS certificate validation failed"
+    } else {
+        "broker rejected the connection"
+    };
+    format!("Fatal: {reason}. Not retrying; fix the configuration and reconnect.")
+}
+
+/// Whether two configs differ in any parameter that requires a fresh MQTT connection.
+pub fn connection_params_changed(old: &BrokerConfig, new: &BrokerConfig) -> bool {
+    old.scheme != new.scheme
+        || old.host != new.host
+        || old.port != new.port
+        || old.ws_path != new.ws_path
+        || old.client_id != new.client_id
+        || old.username != new.username
+        || old.mqtt_version != new.mqtt_version
+        || old.clean_session != new.clean_session
+        || old.keep_alive_secs != new.keep_alive_secs
+        || old.allow_insecure_tls != new.allow_insecure_tls
+        || old.ca_cert_path != new.ca_cert_path
+        || old.client_cert_path != new.client_cert_path
+        || old.client_key_path != new.client_key_path
+        || old.pinned_cert_sha256 != new.pinned_cert_sha256
+}
+
+/// Deduplicate enabled subscriptions by topic (last wins, first-seen order preserved).
+pub fn dedup_enabled_subscriptions(specs: &[SubscriptionSpec]) -> Vec<SubscriptionSpec> {
+    let mut out: Vec<SubscriptionSpec> = Vec::new();
+    for spec in specs.iter().filter(|s| s.enabled) {
+        if let Some(existing) = out.iter_mut().find(|s| s.topic == spec.topic) {
+            *existing = spec.clone();
+        } else {
+            out.push(spec.clone());
+        }
+    }
+    out
 }
 
 /// Validate MQTT publish topic syntax (MQTT §4.7: non-empty, <= 65535 UTF-8 bytes, no `+` or `#`).
@@ -570,9 +685,16 @@ fn parse_pem_blocks(pem: &str) -> Result<Vec<(String, Vec<u8>)>> {
 pub struct BrokerHandle {
     broker_id: String,
     cmd_tx: mpsc::Sender<BrokerCommand>,
+    dropped_inbound: Arc<AtomicU64>,
 }
 
 impl BrokerHandle {
+    /// Total inbound MQTT messages dropped by this actor because the event channel was full
+    /// (backpressure). Lock-free; monotonically increasing for the actor's lifetime.
+    pub fn dropped_inbound(&self) -> u64 {
+        self.dropped_inbound.load(Ordering::Relaxed)
+    }
+
     pub fn broker_id(&self) -> &str {
         &self.broker_id
     }
@@ -754,6 +876,25 @@ impl ActiveClient {
 }
 
 impl ActiveEventLoop {
+    /// Poll until the outgoing MQTT `DISCONNECT` has been written/flushed, or an error occurs.
+    /// Returns `true` when `Outgoing::Disconnect` was observed.
+    async fn drain_until_disconnect(&mut self) -> bool {
+        loop {
+            match self {
+                ActiveEventLoop::V4(ev) => match ev.poll().await {
+                    Ok(rumqttc::Event::Outgoing(rumqttc::Outgoing::Disconnect)) => return true,
+                    Ok(_) => {}
+                    Err(_) => return false,
+                },
+                ActiveEventLoop::V5(ev) => match ev.poll().await {
+                    Ok(rumqttc::v5::Event::Outgoing(rumqttc::Outgoing::Disconnect)) => return true,
+                    Ok(_) => {}
+                    Err(_) => return false,
+                },
+            }
+        }
+    }
+
     async fn poll(&mut self, broker_id: &str, next_msg_id: &mut u64) -> PollOutcome {
         match self {
             ActiveEventLoop::V4(ev) => match ev.poll().await {
@@ -827,6 +968,9 @@ pub struct MqttBrokerActor {
     next_msg_id: u64,
     macro_seq: u64,
     want_connected: bool,
+    /// True between a successful `ConnAck` and the next error/disconnect (a live MQTT socket).
+    socket_up: bool,
+    dropped_inbound: Arc<AtomicU64>,
 }
 
 impl MqttBrokerActor {
@@ -844,9 +988,16 @@ impl MqttBrokerActor {
             next_msg_id: 0,
             macro_seq: 1,
             want_connected: false,
+            socket_up: false,
+            dropped_inbound: Arc::new(AtomicU64::new(0)),
         };
+        let dropped_inbound = Arc::clone(&actor.dropped_inbound);
         tokio::spawn(actor.run());
-        BrokerHandle { broker_id, cmd_tx }
+        BrokerHandle {
+            broker_id,
+            cmd_tx,
+            dropped_inbound,
+        }
     }
 
     async fn run(mut self) {
@@ -909,11 +1060,34 @@ impl MqttBrokerActor {
             }
         }
 
-        if let Some(client) = self.client.take() {
-            client.disconnect().await;
-        }
-        self.event_loop = None;
+        self.want_connected = false;
+        self.disconnect_gracefully().await;
         self.emit_status(ConnectionStatus::Disconnected, None).await;
+    }
+
+    /// Tear down the current MQTT session. When a live socket exists, queue an MQTT
+    /// `DISCONNECT` and poll the event loop (bounded by 250 ms) until it is flushed, so the
+    /// broker sees a clean close (no spurious Last Will) and no duplicate sockets linger.
+    async fn disconnect_gracefully(&mut self) {
+        let client = self.client.take();
+        let event_loop = self.event_loop.take();
+        let socket_up = std::mem::replace(&mut self.socket_up, false);
+        let (Some(client), Some(mut event_loop)) = (client, event_loop) else {
+            return;
+        };
+        if !socket_up {
+            // No established session: dropping the loop cancels any in-flight connect attempt.
+            return;
+        }
+        let flush = async {
+            client.disconnect().await;
+            event_loop.drain_until_disconnect().await
+        };
+        match tokio::time::timeout(GRACEFUL_DISCONNECT_TIMEOUT, flush).await {
+            Ok(true) => debug!(broker_id = %self.config.id, "MQTT DISCONNECT flushed"),
+            Ok(false) => debug!(broker_id = %self.config.id, "connection closed before DISCONNECT"),
+            Err(_) => debug!(broker_id = %self.config.id, "graceful DISCONNECT timed out"),
+        }
     }
 
     async fn handle_command(
@@ -925,6 +1099,9 @@ impl MqttBrokerActor {
             BrokerCommand::Connect { password } => {
                 *reconnect_sleep = None;
                 self.backoff.reset();
+                // A repeat Connect must never leave two live sockets behind.
+                self.want_connected = false;
+                self.disconnect_gracefully().await;
                 self.emit_status(ConnectionStatus::Connecting, None).await;
                 match build_client_and_loop(&self.config, password.as_deref()) {
                     Ok((client, event_loop)) => {
@@ -945,10 +1122,7 @@ impl MqttBrokerActor {
             BrokerCommand::Disconnect => {
                 *reconnect_sleep = None;
                 self.want_connected = false;
-                if let Some(client) = self.client.take() {
-                    client.disconnect().await;
-                }
-                self.event_loop = None;
+                self.disconnect_gracefully().await;
                 self.emit_status(ConnectionStatus::Disconnected, None).await;
                 true
             }
@@ -1006,6 +1180,13 @@ impl MqttBrokerActor {
                 true
             }
             BrokerCommand::UpdateConfig { config } => {
+                if self.client.is_some() && connection_params_changed(&self.config, &config) {
+                    info!(
+                        broker_id = %self.config.id,
+                        "connection parameters changed; they apply on the next Connect \
+                         (current session left untouched)"
+                    );
+                }
                 self.config = *config;
                 true
             }
@@ -1083,17 +1264,13 @@ impl MqttBrokerActor {
             PollOutcome::ConnAck => {
                 info!(broker_id = %self.config.id, "MQTT connected");
                 self.backoff.reset();
+                self.socket_up = true;
                 self.emit_status(ConnectionStatus::Connected, None).await;
 
-                // Automatically subscribe to all enabled SubscriptionSpecs on connect/reconnect.
+                // Automatically subscribe to all enabled SubscriptionSpecs on connect/reconnect,
+                // deduplicated by topic (last wins) so reconnects never double-subscribe.
                 if let Some(client) = &self.client {
-                    let specs: Vec<SubscriptionSpec> = self
-                        .config
-                        .subscriptions
-                        .iter()
-                        .filter(|s| s.enabled)
-                        .cloned()
-                        .collect();
+                    let specs = dedup_enabled_subscriptions(&self.config.subscriptions);
                     for spec in specs {
                         if let Err(e) = client.subscribe(&spec).await {
                             warn!(
@@ -1112,11 +1289,32 @@ impl MqttBrokerActor {
                     .try_send(BrokerEvent::MessageReceived(*record))
                     .is_err()
                 {
-                    debug!(broker_id = %self.config.id, "event channel full; dropped inbound frame");
+                    let total = self
+                        .dropped_inbound
+                        .fetch_add(1, Ordering::Relaxed)
+                        .saturating_add(1);
+                    if total == 1 || total.is_power_of_two() {
+                        warn!(
+                            broker_id = %self.config.id,
+                            total_dropped = total,
+                            "event channel full; dropped inbound message(s) (backpressure)"
+                        );
+                    }
                 }
             }
             PollOutcome::Other => {}
             PollOutcome::Error(err_msg) => {
+                self.socket_up = false;
+                if is_fatal_connection_error(&err_msg) {
+                    warn!(broker_id = %self.config.id, error = %err_msg, "fatal MQTT connection error; not retrying");
+                    self.want_connected = false;
+                    self.client = None;
+                    self.event_loop = None;
+                    *reconnect_sleep = None;
+                    self.emit_status(ConnectionStatus::Error, Some(fatal_diagnostic(&err_msg)))
+                        .await;
+                    return;
+                }
                 warn!(broker_id = %self.config.id, error = %err_msg, "MQTT connection error");
                 let delay = self.backoff.next_delay();
                 self.emit_status(
@@ -1374,11 +1572,98 @@ mod tests {
     #[test]
     fn reconnect_backoff_doubles_and_resets() {
         let mut bo = ReconnectBackoff::default();
-        assert_eq!(bo.next_delay(), Duration::from_millis(500));
-        assert_eq!(bo.next_delay(), Duration::from_secs(1));
-        assert_eq!(bo.next_delay(), Duration::from_secs(2));
+        assert_eq!(bo.next_delay_with_jitter(0.0), Duration::from_millis(500));
+        assert_eq!(bo.next_delay_with_jitter(0.0), Duration::from_secs(1));
+        assert_eq!(bo.next_delay_with_jitter(0.0), Duration::from_secs(2));
         bo.reset();
-        assert_eq!(bo.next_delay(), Duration::from_millis(500));
+        assert_eq!(bo.next_delay_with_jitter(0.0), Duration::from_millis(500));
+    }
+
+    #[test]
+    fn reconnect_backoff_jitter_is_bounded_and_deterministic_with_factor() {
+        let mut bo = ReconnectBackoff::new(Duration::from_millis(500), Duration::from_secs(30));
+        // -20% of 500ms would be 400ms, but the floor is `initial`.
+        assert_eq!(bo.next_delay_with_jitter(-0.2), Duration::from_millis(500));
+        // +20% of 1s.
+        assert_eq!(bo.next_delay_with_jitter(0.2), Duration::from_millis(1200));
+        // Out-of-range factors are clamped to ±20%.
+        assert_eq!(bo.next_delay_with_jitter(5.0), Duration::from_millis(2400));
+        assert_eq!(bo.next_delay_with_jitter(f64::NAN), Duration::from_secs(4));
+        for _ in 0..20 {
+            let d = bo.next_delay_with_jitter(0.2);
+            assert!(d <= Duration::from_secs(30));
+        }
+        bo.reset();
+        for _ in 0..200 {
+            let d = bo.next_delay();
+            assert!(d >= Duration::from_millis(500) && d <= Duration::from_secs(30));
+        }
+        // Random jitter stays within ±20% of the nominal delay.
+        for _ in 0..200 {
+            let mut b = ReconnectBackoff::new(Duration::from_secs(1), Duration::from_secs(60));
+            b.next_delay_with_jitter(0.0);
+            let d = b.next_delay();
+            assert!(d >= Duration::from_millis(1600) && d <= Duration::from_millis(2400));
+        }
+    }
+
+    #[test]
+    fn classifies_fatal_vs_transient_connection_errors() {
+        for fatal in [
+            "Connection refused, return code: `NotAuthorized`",
+            "Connection refused, return code: `BadUserNamePassword`",
+            "Connection refused, return code: `BadUserNameOrPassword`",
+            "Connection refused, return code: `Banned`",
+            "Connection refused, return code: `ClientIdentifierNotValid`",
+            "Connection refused, return code: `UnsupportedProtocolVersion`",
+            "Connection refused, return code: `RefusedProtocolVersion`",
+            "ConnectionRefused(BadUserNamePassword)",
+            "ConnectionRefused(NotAuthorized)",
+            "I/O: invalid peer certificate: UnknownIssuer",
+            "InvalidCertificate(CertificateExpired)",
+            "InvalidCertificate(BadSignature)",
+            "InvalidCertificate(NotValidForName)",
+        ] {
+            assert!(is_fatal_connection_error(fatal), "{fatal}");
+        }
+        for transient in [
+            "I/O: Connection refused (os error 111)",
+            "I/O: unexpected end of file",
+            "Network timeout",
+            "I/O: failed to lookup address information: Name or service not known",
+            "Connection refused, return code: `ServiceUnavailable`",
+            "Mqtt state: Io error: ConnectionReset",
+        ] {
+            assert!(!is_fatal_connection_error(transient), "{transient}");
+        }
+        let diag = fatal_diagnostic("Connection refused, return code: `BadUserNamePassword`");
+        assert!(diag.contains("credentials"));
+    }
+
+    #[test]
+    fn dedups_enabled_subscriptions_last_wins() {
+        let mk = |id: &str, topic: &str, qos: u8, enabled: bool| SubscriptionSpec {
+            id: id.to_string(),
+            topic: topic.to_string(),
+            qos,
+            enabled,
+            ..serde_json::from_str::<SubscriptionSpec>(
+                r#"{"id":"x","topic":"x","qos":0,"enabled":true}"#,
+            )
+            .unwrap()
+        };
+        let specs = vec![
+            mk("1", "a/#", 0, true),
+            mk("2", "b/+", 1, true),
+            mk("3", "a/#", 2, true),
+            mk("4", "c", 0, false),
+        ];
+        let out = dedup_enabled_subscriptions(&specs);
+        assert_eq!(out.len(), 2);
+        assert_eq!(out[0].topic, "a/#");
+        assert_eq!(out[0].qos, 2);
+        assert_eq!(out[0].id, "3");
+        assert_eq!(out[1].topic, "b/+");
     }
 
     #[tokio::test]

@@ -14,8 +14,17 @@ import {
   formatJsonPreservingMacros,
   computeJsonDiff,
   bytesToBase64,
-  parseHexString
+  parseHexString,
+  validateFilterQuery,
+  describeBackendHealth,
+  historyRangeFromTs,
+  formatHistoryWindow,
+  formatDateTime,
+  messageToJsonlLine,
+  buildHistoryJsonl,
+  conciseStatusDetail
 } from './format';
+import type { BrokerStats, MessageRecord } from './types';
 
 describe('format.ts — escaping & JSON syntax highlighting', () => {
   it('escapes HTML special characters safely', () => {
@@ -208,5 +217,132 @@ describe('format.ts — non-mutating template macro preview & JSON formatter', (
     expect(temp?.numericDelta).toBe(0.4);
     expect(power?.numericDelta).toBe(23.5);
     expect(fan?.kind).toBe('added');
+  });
+});
+
+describe('format.ts — MQTT 5.0 §4.7.2 $SYS wildcard rules', () => {
+  it('does NOT match $SYS/... topics against leading # or + wildcards', () => {
+    expect(mqttWildcardMatch('$SYS/broker/clients/connected', '#')).toBe(false);
+    expect(mqttWildcardMatch('$SYS/broker/version', '+/broker/version')).toBe(false);
+    expect(mqttWildcardMatch('$SYS/broker/version', '+/#')).toBe(false);
+    expect(mqttWildcardMatch('$SYS', '+')).toBe(false);
+    expect(matchesFilter('$SYS/broker/load/messages/received/1min', '{}', '#')).toBe(false);
+    expect(matchesFilter('$SYS/broker/clients', '{}', '+/broker/clients')).toBe(false);
+  });
+
+  it('DOES match $SYS/... when the pattern explicitly starts with $SYS', () => {
+    expect(mqttWildcardMatch('$SYS/broker/clients/connected', '$SYS/#')).toBe(true);
+    expect(mqttWildcardMatch('$SYS/broker/version', '$SYS/+/version')).toBe(true);
+    expect(mqttWildcardMatch('$SYS/broker/version', '$SYS/broker/+')).toBe(true);
+    expect(matchesFilter('$SYS/broker/uptime', '{}', '$SYS/#')).toBe(true);
+  });
+
+  it('still matches non-$ topics against # and +', () => {
+    expect(mqttWildcardMatch('sensors/rack-1/temp', '#')).toBe(true);
+    expect(mqttWildcardMatch('sensors/rack-1/temp', '+/rack-1/+')).toBe(true);
+  });
+});
+
+describe('format.ts — filter validation & backend health helpers', () => {
+  it('validates regex and JSONPath queries without throwing', () => {
+    expect(validateFilterQuery('')).toBeNull();
+    expect(validateFilterQuery('smartrack/+/temp')).toBeNull();
+    expect(validateFilterQuery('/rack-\\d+/i')).toBeNull();
+    expect(validateFilterQuery('$.temp_c >= 40')).toBeNull();
+
+    expect(validateFilterQuery('/[unclosed/')).toMatch(/Invalid regex/i);
+    expect(validateFilterQuery('$.temp_c')).toMatch(/Invalid JSONPath/i);
+    expect(validateFilterQuery('$.temp_c ~= 40')).toMatch(/Invalid JSONPath/i);
+  });
+
+  it('describes overflow, drops, SQLite errors, and ephemeral keyring honestly', () => {
+    const base: BrokerStats = {
+      brokerId: 'b1',
+      status: 'connected',
+      statusDetail: null,
+      topicCount: 10,
+      totalMessages: 500,
+      msgPerSec: 12.5,
+      paused: false,
+      bufferedWhilePaused: 0,
+      treeCapped: false,
+      ringBytes: 4096
+    };
+    expect(describeBackendHealth(base)).toEqual([]);
+
+    const notes = describeBackendHealth({
+      ...base,
+      evictedCount: 1200,
+      droppedInbound: 42,
+      historyDropped: 7,
+      historyError: 'disk I/O error',
+      keyringEphemeral: true
+    });
+    expect(notes.map((n) => n.kind)).toEqual(['evicted', 'dropped', 'history', 'keyring']);
+    expect(notes[0].detail).toContain('not MQTT loss');
+    expect(notes[1].detail).toContain('backpressure');
+    expect(notes[2].detail).toContain('disk I/O error');
+    expect(notes[3].detail).toContain('Session-only secrets');
+  });
+
+  it('truncates long status details cleanly and collapses whitespace', () => {
+    expect(conciseStatusDetail('  TLS   handshake failed  ')).toBe('TLS handshake failed');
+    const long = 'connection refused '.repeat(12);
+    const out = conciseStatusDetail(long, 40);
+    expect(out.length).toBe(40);
+    expect(out.endsWith('…')).toBe(true);
+  });
+});
+
+describe('format.ts — History browser helpers & JSONL masking', () => {
+  it('computes range timestamps, pagination window labels, and formatted timestamps', () => {
+    const now = Date.UTC(2026, 11, 23, 12, 0, 0);
+    expect(historyRangeFromTs('1h', now)).toBe(now - 3_600_000);
+    expect(historyRangeFromTs('24h', now)).toBe(now - 86_400_000);
+    expect(historyRangeFromTs('7d', now)).toBe(now - 7 * 86_400_000);
+    expect(historyRangeFromTs('all', now)).toBeNull();
+
+    expect(formatHistoryWindow(0, 0, 0)).toBe('No matching messages');
+    expect(formatHistoryWindow(0, 50, 142)).toBe('Showing 1–50 of 142');
+    expect(formatHistoryWindow(100, 42, 142)).toBe('Showing 101–142 of 142');
+
+    expect(formatDateTime(now)).toMatch(/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/);
+  });
+
+  it('exports JSONL and respects privacy masking for JSON, text, and binary payloads', () => {
+    const jsonMsg: MessageRecord = {
+      id: 1,
+      brokerId: 'b1',
+      topic: 'smartrack/auth',
+      tsMs: 1_700_000_000_000,
+      qos: 1,
+      retain: false,
+      outgoing: false,
+      sizeBytes: 42,
+      encoding: 'json',
+      payloadText: JSON.stringify({ temp_c: 26.5, api_key: 'sk-live-secret' }),
+      payloadHex: null,
+      v5: null
+    };
+    const binMsg: MessageRecord = {
+      ...jsonMsg,
+      id: 2,
+      encoding: 'binary',
+      payloadText: 'qFU=',
+      payloadHex: 'aa 55'
+    };
+
+    const unmasked = messageToJsonlLine(jsonMsg, false);
+    expect(unmasked).toContain('sk-live-secret');
+
+    const maskedJsonl = buildHistoryJsonl([jsonMsg, binMsg], true);
+    const lines = maskedJsonl.split('\n');
+    expect(lines).toHaveLength(2);
+    expect(lines[0]).not.toContain('sk-live-secret');
+    expect(lines[0]).toContain('••••••••');
+    expect(lines[0]).toContain('26.5');
+    const parsedBin = JSON.parse(lines[1]) as MessageRecord;
+    expect(parsedBin.payloadText).toBe('');
+    expect(parsedBin.payloadHex).toBeNull();
   });
 });

@@ -1,5 +1,12 @@
 <script lang="ts">
-  import type { DiffEntry, MessageRecord, SparklineSeries, TopicInspectorData } from '../lib/types';
+  import type {
+    BrokerConfig,
+    BrokerStats,
+    DiffEntry,
+    MessageRecord,
+    SparklineSeries,
+    TopicInspectorData
+  } from '../lib/types';
   import {
     computeJsonDiff,
     formatBytes,
@@ -10,30 +17,37 @@
     highlightJsonLines,
     maskPayloadText
   } from '../lib/format';
+  import HistoryPanel from './HistoryPanel.svelte';
 
   interface Props {
     inspector: TopicInspectorData | null;
+    activeBroker: BrokerConfig | null;
+    stats?: BrokerStats | null;
     privacyMode: boolean;
     nowMs: number;
     onResend: (msg: MessageRecord) => void;
     onClearRetained: (topic: string) => void;
     onToggleComposer: () => void;
     onOpenCommandPalette: () => void;
+    onEnableHistory: () => void | Promise<void>;
     onToast: (msg: string) => void;
   }
 
   let {
     inspector,
+    activeBroker,
+    stats = null,
     privacyMode,
     nowMs,
     onResend,
     onClearRetained,
     onToggleComposer,
     onOpenCommandPalette,
+    onEnableHistory,
     onToast
   }: Props = $props();
 
-  let activeTab = $state<'payload' | 'diff' | 'chart' | 'hex'>('payload');
+  let activeTab = $state<'payload' | 'diff' | 'chart' | 'hex' | 'history'>('payload');
   let moreOpen = $state(false);
   let copied = $state(false);
   let diffOnlyChanged = $state(false);
@@ -260,6 +274,13 @@
     >
       Hex
     </button>
+    <button
+      type="button"
+      class={['underline-tab', activeTab === 'history' && 'active']}
+      onclick={() => (activeTab = 'history')}
+    >
+      History
+    </button>
   </div>
 
   <div class="main-tabs-right">
@@ -282,7 +303,9 @@
 
 <!-- Full-Width Airy Inspector Body -->
 <section class="inspector-body">
-  {#if !latest}
+  {#if activeTab === 'history'}
+    <HistoryPanel {activeBroker} {stats} {privacyMode} {onEnableHistory} {onToast} />
+  {:else if !latest}
     <div class="empty-msg">Select a topic from the sidebar to inspect its payload.</div>
   {:else if activeTab === 'payload'}
     {#if latest.encoding === 'binary'}
