@@ -17,7 +17,7 @@ rand.workspace = true
 base64.workspace = true
 zeroize.workspace = true
 tracing.workspace = true
-rumqttc = { version = "0.24", features = ["use-rustls", "websocket"] }
+rumqttc = { version = "0.25", features = ["use-rustls", "websocket"] }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 rustls-pki-types = "1"
 rustls-native-certs = "0.8"
