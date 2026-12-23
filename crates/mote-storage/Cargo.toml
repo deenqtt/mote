@@ -8,7 +8,7 @@ license.workspace = true
 mote-core = { path = "../mote-core" }
 rusqlite = { version = "0.44", features = ["bundled"] }
 zstd = "0.13"
-directories = "5"
+directories = "6"
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
