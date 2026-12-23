@@ -6,6 +6,27 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ---
 
+## [0.2.1] — 2026-12-23
+
+### Added
+- **Cross-Platform Production Builds & Automated Releases (`.github/workflows/build.yml`):**
+  - Linux `amd64` (`.deb` + `.AppImage`), Windows `x64` (`.msi` + `-setup.exe`), and macOS Universal (`Apple Silicon + Intel` `.dmg`), all tested natively in CI before packaging.
+  - Cryptographic **SLSA Build Provenance Attestations** (`actions/attest-build-provenance@v2`) and unified `SHA256SUMS.txt` on every release.
+  - Native macOS Retina/Universal icon (`src-tauri/icons/icon.icns`).
+  - Automated weekly Dependabot updates (`.github/dependabot.yml`) and public security disclosure / verification policy (`SECURITY.md`).
+
+### Security
+- **Patched 4 Rust CVEs:**
+  - Upgraded `rusqlite` `0.32` → `0.44` (`libsqlite3-sys` `0.30.1` → `0.41.0`, fixing `CVE-2026-119375` / `RUSTSEC-2026-0459`).
+  - Upgraded `rumqttc` `0.24.0` → `0.25.1` (`ws_stream_tungstenite` `0.13.0` → `0.15.1` fixing HIGH `RUSTSEC-2026-0694`; removed `rustls 0.22.4` so all TLS runs on `rustls 0.23.49` + `rustls-webpki 0.103.17`, fixing `RUSTSEC-2026-0346` & `0349`).
+  - Added audited `.cargo/audit.toml` policy and CI `cargo audit` gate.
+- **Patched 3 npm devDependency CVEs:** Upgraded `vitest` `3.0.8` → `4.1.12` (`npm audit --audit-level=moderate` reports `0 vulnerabilities`).
+- **Platform & File Hardening:**
+  - Split `keyring` Cargo features per target OS (`sync-secret-service` Linux, `apple-native` macOS, `windows-native` Windows).
+  - Enforced `0600` permissions on newly opened SQLite history databases and `0700` on newly created history directories on Unix.
+
+---
+
 ## [0.2.0] — 2026-12-23
 
 ### Added
